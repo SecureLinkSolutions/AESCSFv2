@@ -33,7 +33,7 @@ A web application for organisations implementing and assessing against the **Aus
 | Remediation timeline | Chronological view of target dates with overdue indicators |
 | Year-on-year comparison | Save named snapshots to the database; select any two to compare domain scores, status distribution, gap delta, and a full practice change register |
 | Audit log | Immutable per-field change log — who changed what value on which practice and when; exportable as CSV; configurable automatic retention and admin purge |
-| PDF report | Full assessment report with radar charts, domain summary, and gap register |
+| PDF report | Full assessment report with radar charts, domain summary, and gap register, followed by ASD Essentials pages (overview, per-chapter domain status, per-chapter gap registers) scoped to the chapters the user can access |
 | AEMO CSV export | Practice status in the AEMO-required CSV template format |
 | Gap register export | Filtered CSV of open gaps and remediation actions |
 | JSON backup / restore | Full assessment import and export for backup or transfer |

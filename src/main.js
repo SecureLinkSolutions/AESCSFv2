@@ -323,6 +323,7 @@ window.autoTable = autoTable;
     }
 
     const asdAssessmentOf = action => state.assessments[action.id] || defaultAssessment();
+    const asdChapterLabel = chapter => chapter.name.replace(/^ASD Essentials for\s*/i, "");
 
     function asdChapterStats(chapterId) {
       const actions = ASD_ACTIONS.filter(a => a.chapterId === chapterId && asdActionAllowed(a));
@@ -355,7 +356,7 @@ window.autoTable = autoTable;
       if (!wrap) return;
       wrap.innerHTML = ASD_CHAPTERS.map(chapter => {
         const s = asdChapterStats(chapter.id);
-        const label = chapter.name.replace(/^ASD Essentials for\s*/i, "");
+        const label = asdChapterLabel(chapter);
         return `<button type="button" role="tab" class="asd-chapter-tab ${chapter.id === asdUi.chapterId ? "active" : ""}"
                   data-asd-chapter="${escapeHtml(chapter.id)}" aria-selected="${chapter.id === asdUi.chapterId}">
                   <span class="asd-chapter-name">${escapeHtml(label)}</span>
@@ -2439,8 +2440,15 @@ window.autoTable = autoTable;
     function getCanvasImageData(canvasId) {
       const canvas = document.getElementById(canvasId);
       if (!canvas || !canvas.toDataURL) return null;
+      /* A chart that has never been drawn visibly (its page is display:none, so
+         Chart.js leaves the canvas 0x0) yields "data:,". Passing that to
+         jsPDF.addImage throws "wrong PNG signature", which aborted the whole
+         report and silently dropped the user into the print fallback. Return
+         null instead; callers already print "Chart unavailable". */
+      if (!canvas.width || !canvas.height) return null;
       try {
-        return canvas.toDataURL("image/png", 1.0);
+        const url = canvas.toDataURL("image/png", 1.0);
+        return typeof url === "string" && url.startsWith("data:image/png;base64,") ? url : null;
       } catch (error) {
         return null;
       }
@@ -2509,7 +2517,7 @@ function buildPdfDomainRows(rows) {
       });
     }
 
-    function openPrintablePdfFallback(metrics, domainRows, gapRows, generatedAt) {
+    function openPrintablePdfFallback(metrics, domainRows, gapRows, generatedAt, asd = buildAsdReportData()) {
       const domainRadarImage = getCanvasImageData("domainRadarChart");
       const milRadarImage = getCanvasImageData("milRadarChart");
       const gapRowsHtml = (gapRows.length ? gapRows : [{ practice: { practiceId: "-", domain: "-" }, assessment: { status: "No open gaps", owner: "", targetDate: "", gap: "", attachments: "" } }])
@@ -2594,7 +2602,7 @@ function buildPdfDomainRows(rows) {
       <thead><tr><th>Practice ID</th><th>Domain</th><th>Status</th><th>Owner</th><th>Target Date</th><th>Gap / Remediation</th></tr></thead>
       <tbody>${gapRowsHtml}</tbody>
     </table>
-  </div>
+  </div>${asd.chapters.length ? asdReportHtml(asd) : ""}
 </body>
 </html>`;
       const printWindow = window.open("", "_blank", "width=1200,height=900");
@@ -2609,6 +2617,198 @@ function buildPdfDomainRows(rows) {
       window.setTimeout(() => printWindow.print(), 500);
     }
 
+    /* ── ASD Essentials in the report ─────────────────────────────────────
+       One data builder feeds both the jsPDF pages and the printable-HTML
+       fallback, so the two cannot drift apart.
+
+       Scope follows the user's access (asdActionAllowed), exactly like the
+       ASD page: a user's report covers only the chapters their group grants.
+       Completion is Fully / all actions, matching the header on the ASD page,
+       and N/A is shown as its own column rather than hidden.
+
+       Gap rule mirrors AESCSF's (anything not completed, or with remediation
+       text) with two differences: ASD actions carry no target dates, so there
+       is no "overdue" clause, and N/A is not a gap — it is an explicit
+       statement that the action does not apply. */
+    const ASD_REPORT_STATUSES = [
+      ["fully", "Fully"], ["largely", "Largely"], ["partial", "Partially"],
+      ["not", "Not"], ["notAssessed", "Not assessed"], ["na", "N/A"]
+    ];
+
+    function asdStatusBucket(status) {
+      if (isCompletedStatus(status)) return "fully";
+      switch (status) {
+        case "Largely": return "largely";
+        case "Partially": case "Partial": return "partial";
+        case "Not": case "No": return "not";
+        case "N/A": return "na";
+        default: return "notAssessed";
+      }
+    }
+
+    function asdCountStatuses(actions) {
+      const c = { fully: 0, largely: 0, partial: 0, not: 0, notAssessed: 0, na: 0 };
+      for (const a of actions) c[asdStatusBucket(asdAssessmentOf(a).status)]++;
+      return { total: actions.length, ...c, pct: actions.length ? Math.round(c.fully / actions.length * 100) : 0 };
+    }
+
+    function buildAsdReportData() {
+      const chapters = ASD_CHAPTERS.map(chapter => {
+        const actions = ASD_ACTIONS.filter(a => a.chapterId === chapter.id && asdActionAllowed(a));
+        if (!actions.length) return null;
+        const domainRows = [], unmapped = [];
+        for (const domain of chapter.domains || []) {
+          const scoped = actions.filter(a => a.domains.includes(domain.id));
+          if (!scoped.length) { unmapped.push(domain.name); continue; }
+          domainRows.push({
+            name: domain.name,
+            type: domain.type === "capability" ? "Capability" : "Technical",
+            phase: domain.priorityPhase ? `Phase ${domain.priorityPhase}` : "—",
+            ...asdCountStatuses(scoped)
+          });
+        }
+        const gaps = actions.filter(a => {
+          const as = asdAssessmentOf(a);
+          return (as.status !== "N/A" && !isCompletedStatus(as.status)) || (as.gap || "").trim();
+        });
+        return { id: chapter.id, label: asdChapterLabel(chapter), stats: asdCountStatuses(actions), domainRows, unmapped, gaps };
+      }).filter(Boolean);
+      const all = chapters.flatMap(c => ASD_ACTIONS.filter(a => a.chapterId === c.id && asdActionAllowed(a)));
+      return { chapters, totals: asdCountStatuses(all), gapCount: chapters.reduce((n, c) => n + c.gaps.length, 0) };
+    }
+
+    const ASD_REPORT_INTRO =
+      "ASD Essentials (Australian Signals Directorate, October 2026) organises cyber security into principles, actions and domains. " +
+      "It defines no maturity levels, so each action is assessed on an implementation scale. Technical domains are grouped into priority " +
+      "phases that sequence the work; ASD states these are a sequencing mechanism, not a rating of control effectiveness or maturity.";
+    const ASD_REPORT_DOMAIN_NOTE =
+      "One action usually applies to several domains, so a domain's action count overlaps with others and the rows do not sum to the chapter total.";
+
+    function addAsdReportPages(doc, asd) {
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      /* Top margin clears the 56pt header band and bottom clears the footer rule
+         on continuation pages (autoTable's default 40pt would draw under the band). */
+      const margin = { top: 72, left: 40, right: 40, bottom: 44 };
+      const headStyles = { fillColor: [18, 52, 86] };
+      const afterTable = fallback => (doc.lastAutoTable && doc.lastAutoTable.finalY) || fallback;
+
+      /* ── Overview ── */
+      doc.addPage("a4", "landscape");
+      addPdfPageFrame(doc, "ASD Essentials", "Implementation status across the assessed chapters");
+      doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(92, 102, 112);
+      const intro = doc.splitTextToSize(ASD_REPORT_INTRO, pageWidth - 80);
+      doc.text(intro, 40, 80);
+      const cardsY = 80 + intro.length * 13 + 10;
+      const t = asd.totals;
+      drawSummaryCard(doc, 40,  cardsY, 160, 72, "Actions", t.total, [21, 94, 239]);
+      drawSummaryCard(doc, 215, cardsY, 160, 72, "Fully implemented", t.pct + "%", [22, 163, 74]);
+      drawSummaryCard(doc, 390, cardsY, 160, 72, "Not yet assessed", t.notAssessed, [14, 165, 233]);
+      drawSummaryCard(doc, 565, cardsY, 160, 72, "Open gaps", asd.gapCount, [217, 119, 6]);
+      autoTable(doc, {
+        startY: cardsY + 92, margin, theme: "grid", headStyles,
+        styles: { fontSize: 9, cellPadding: 5 },
+        head: [["Chapter", "Actions", ...ASD_REPORT_STATUSES.map(([, l]) => l), "Completion"]],
+        body: asd.chapters.map(c => [
+          c.label, String(c.stats.total), ...ASD_REPORT_STATUSES.map(([k]) => String(c.stats[k])), c.stats.pct + "%"
+        ]),
+        didDrawPage: () => addPdfPageFrame(doc, "ASD Essentials", "Implementation status across the assessed chapters")
+      });
+
+      /* ── Per-chapter domain summary ── */
+      for (const c of asd.chapters) {
+        doc.addPage("a4", "landscape");
+        const title = `ASD Essentials — ${c.label}`;
+        addPdfPageFrame(doc, title, "Status by domain");
+        autoTable(doc, {
+          startY: 84, margin, theme: "grid", headStyles,
+          styles: { fontSize: 9, cellPadding: 5 },
+          head: [["Domain", "Type", "Priority", "Actions", ...ASD_REPORT_STATUSES.map(([, l]) => l), "Completion"]],
+          body: c.domainRows.map(r => [
+            r.name, r.type, r.phase, String(r.total), ...ASD_REPORT_STATUSES.map(([k]) => String(r[k])), r.pct + "%"
+          ]),
+          didDrawPage: () => addPdfPageFrame(doc, title, "Status by domain")
+        });
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(92, 102, 112);
+        const notes = [ASD_REPORT_DOMAIN_NOTE];
+        if (c.unmapped.length) notes.push(`Not mapped by this chapter (no actions apply): ${c.unmapped.join(", ")}.`);
+        let ny = afterTable(200) + 18;
+        for (const line of notes.flatMap(n => doc.splitTextToSize(n, pageWidth - 80))) {
+          if (ny > pageHeight - 50) break;
+          doc.text(line, 40, ny); ny += 12;
+        }
+        doc.setTextColor(33, 37, 41);
+      }
+
+      /* ── Gap registers, one per chapter ── */
+      for (const c of asd.chapters) {
+        doc.addPage("a4", "landscape");
+        const title = `ASD Essentials gap register — ${c.label}`;
+        const sub = "Actions not yet fully implemented, or with remediation recorded (N/A excluded)";
+        addPdfPageFrame(doc, title, sub);
+        const rows = c.gaps.length ? c.gaps.map(a => {
+          const as = asdAssessmentOf(a);
+          return [
+            a.id.replace(/^ASDE-/, ""),
+            a.principleCode,
+            a.text,
+            as.status || "Not Assessed",
+            as.owner || "Not assigned",
+            as.gap || "No remediation detail recorded.",
+            as.attachments || as.evidence || ""
+          ];
+        }) : [["-", "-", "No open gaps", "", "", "", ""]];
+        autoTable(doc, {
+          startY: 84, margin, theme: "grid", headStyles,
+          styles: { fontSize: 7.5, cellPadding: 3.5, overflow: "linebreak", valign: "top" },
+          head: [["Action", "Principle", "Action text", "Status", "Owner", "Gap / Remediation", "Evidence / Links"]],
+          body: rows,
+          columnStyles: {
+            0: { cellWidth: 82 }, 1: { cellWidth: 48 }, 2: { cellWidth: 200 }, 3: { cellWidth: 50 },
+            4: { cellWidth: 60 }, 5: { cellWidth: 150 }, 6: { cellWidth: 172 }
+          },
+          didDrawPage: () => addPdfPageFrame(doc, title, sub)
+        });
+      }
+    }
+
+    /* Same content as addAsdReportPages, as HTML for the printable fallback. */
+    function asdReportHtml(asd) {
+      const th = cells => `<tr>${cells.map(c => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+      const td = cells => `<tr>${cells.map(c => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`;
+      const statusHead = ASD_REPORT_STATUSES.map(([, l]) => l);
+      const chapterTables = asd.chapters.map(c => `
+  <div class="section">
+    <h2>ASD Essentials — ${escapeHtml(c.label)}</h2>
+    <table>
+      <thead>${th(["Domain", "Type", "Priority", "Actions", ...statusHead, "Completion"])}</thead>
+      <tbody>${c.domainRows.map(r => td([r.name, r.type, r.phase, r.total, ...ASD_REPORT_STATUSES.map(([k]) => r[k]), r.pct + "%"])).join("")}</tbody>
+    </table>
+    <p class="muted">${escapeHtml(ASD_REPORT_DOMAIN_NOTE)}${c.unmapped.length ? " " + escapeHtml(`Not mapped by this chapter: ${c.unmapped.join(", ")}.`) : ""}</p>
+    <h3>Gap register — ${escapeHtml(c.label)}</h3>
+    <table>
+      <thead>${th(["Action", "Principle", "Action text", "Status", "Owner", "Gap / Remediation", "Evidence / Links"])}</thead>
+      <tbody>${(c.gaps.length ? c.gaps : [null]).map(a => {
+        if (!a) return td(["-", "-", "No open gaps", "", "", "", ""]);
+        const as = asdAssessmentOf(a);
+        return td([a.id.replace(/^ASDE-/, ""), a.principleCode, a.text, as.status || "Not Assessed", as.owner || "Not assigned",
+                   as.gap || "No remediation detail recorded.", as.attachments || as.evidence || ""]);
+      }).join("")}</tbody>
+    </table>
+  </div>`).join("");
+      const t = asd.totals;
+      return `
+  <div class="section">
+    <h2>ASD Essentials</h2>
+    <p class="muted">${escapeHtml(ASD_REPORT_INTRO)}</p>
+    <p><strong>${t.total}</strong> actions · <strong>${t.pct}%</strong> fully implemented · <strong>${t.notAssessed}</strong> not yet assessed · <strong>${asd.gapCount}</strong> open gaps</p>
+    <table>
+      <thead>${th(["Chapter", "Actions", ...statusHead, "Completion"])}</thead>
+      <tbody>${asd.chapters.map(c => td([c.label, c.stats.total, ...ASD_REPORT_STATUSES.map(([k]) => c.stats[k]), c.stats.pct + "%"])).join("")}</tbody>
+    </table>
+  </div>${chapterTables}`;
+    }
+
     function generatePdfReport() {
       try {
         renderDashboard();
@@ -2619,9 +2819,10 @@ function buildPdfDomainRows(rows) {
         const rows = metrics.rows;
         const generatedAt = new Date().toLocaleString("en-AU");
         const domainRows = buildPdfDomainRows(rows);
+        const asd = buildAsdReportData();
 
         if (!(window.jspdf && window.jspdf.jsPDF)) {
-          openPrintablePdfFallback(metrics, domainRows, gapRows, generatedAt);
+          openPrintablePdfFallback(metrics, domainRows, gapRows, generatedAt, asd);
           return;
         }
 
@@ -2669,6 +2870,9 @@ function buildPdfDomainRows(rows) {
           `Completion is based on statuses recognised as complete within the tracker logic.`,
           `Evidence coverage reflects practices where evidence text or attachment references have been recorded.`
         ];
+        if (asd.chapters.length) {
+          notes.push(`ASD Essentials: ${asd.totals.total} actions across ${asd.chapters.length} chapter${asd.chapters.length === 1 ? "" : "s"}, ${asd.totals.pct}% fully implemented (see the ASD Essentials pages).`);
+        }
         let yy = 414;
         notes.forEach(line => {
           doc.circle(62, yy - 3, 2, "F");
@@ -2715,6 +2919,10 @@ function buildPdfDomainRows(rows) {
         addPdfPageFrame(doc, "Gap register", "Open remediation items and target dates from the live assessment");
         autoTable(doc, {
           startY: 84,
+          /* autoTable's default 40pt top margin starts continuation pages under
+             the 56pt header band, hiding the column headings and clipping the
+             first row. Match the ASD Essentials registers. */
+          margin: { top: 72, left: 40, right: 40, bottom: 44 },
           head: [["Practice ID", "Domain", "Status", "Owner", "Target Date", "Gap / Remediation", "Evidence / Links"]],
           body: (gapRows.length ? gapRows : [{ practice: { practiceId: "-", domain: "-" }, assessment: { status: "No open gaps", owner: "", targetDate: "", gap: "", attachments: "" } }]).map(row => [
             row.practice.practiceId,
@@ -2731,6 +2939,8 @@ function buildPdfDomainRows(rows) {
           columnStyles: { 5: { cellWidth: 240 }, 6: { cellWidth: 200 } },
           didDrawPage: () => addPdfPageFrame(doc, "Gap register", "Open remediation items and target dates from the live assessment")
         });
+
+        if (asd.chapters.length) addAsdReportPages(doc, asd);
 
         const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
         doc.save(`aescsf-v2-assessment-report-${stamp}.pdf`);
