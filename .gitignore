@@ -10,8 +10,8 @@ dist/
 .env.local
 .env.*.local
 
-# Local data
-data/
+# Local runtime data (anchored: src/data/ holds committed framework content)
+/data/
 *.db
 *.db-wal
 *.db-shm

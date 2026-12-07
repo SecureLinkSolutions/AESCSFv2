@@ -54,6 +54,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
         Assessment
       </button>
+      <button class="sidebar-nav-item" data-page-tab="asd" id="sidebarAsdTab" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        ASD Essentials
+      </button>
       <button class="sidebar-nav-item" data-page-tab="timeline" id="sidebarTimelineTab" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         Timeline
@@ -404,6 +408,60 @@
     </section>
 
         <main id="app"></main>
+    </div>
+
+    <!-- ── ASD Essentials (ASD, Oct 2026) — assessed separately from AESCSF ── -->
+    <div id="asdPage" class="page">
+      <div class="page-header">
+        <div class="page-header-text">
+          <h1>ASD Essentials</h1>
+          <p>Assess the ASD Essentials principles and actions. Each chapter is assessed independently of AESCSF v2; evidence, owners and target dates are recorded per action.</p>
+        </div>
+        <div class="page-header-actions">
+          <div id="asdProgressSummary" class="asd-progress-summary"></div>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="asd-chapter-tabs" id="asdChapterTabs" role="tablist"></div>
+        <div class="filters">
+          <div class="field" style="flex:2;min-width:240px;">
+            <label for="asdSearchInput">Search</label>
+            <input id="asdSearchInput" type="text" placeholder="Search principle code, title, action text, or evidence" />
+          </div>
+          <div class="field">
+            <label for="asdDomainFilter">Domain</label>
+            <select id="asdDomainFilter"></select>
+          </div>
+          <div class="field">
+            <label for="asdLayerFilter">Layer</label>
+            <select id="asdLayerFilter">
+              <option value="">All</option>
+              <option value="capability">Capability domains</option>
+              <option value="technical">Technical domains</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="asdStatusFilter">Assessment Status</label>
+            <select id="asdStatusFilter">
+              <option value="">All</option>
+              <option value="Not Assessed">Not Assessed</option>
+              <option value="Not">Not</option>
+              <option value="Partially">Partially</option>
+              <option value="Largely">Largely</option>
+              <option value="Fully">Fully</option>
+              <option value="N/A">N/A</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap;">
+            <button class="secondary" id="asdExpandAllBtn">Expand All</button>
+            <button class="secondary" id="asdCollapseAllBtn">Collapse All</button>
+            <button class="ghost" id="asdClearFiltersBtn">Clear Filters</button>
+          </div>
+        </div>
+      </section>
+
+      <main id="asdApp"></main>
     </div>
 
     <div id="timelinePage" class="page">

@@ -2321,3 +2321,28 @@
       margin-bottom: 10px;
     }
 
+
+    /* ── ASD Essentials page ─────────────────────────────────────────────── */
+    .asd-chapter-tabs {
+      display: flex; gap: 8px; flex-wrap: wrap;
+      margin-bottom: 16px; padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .asd-chapter-tab {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 9px 14px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: var(--surface);
+      color: var(--text-soft); font-weight: 600; box-shadow: none;
+    }
+    .asd-chapter-tab:hover { background: var(--primary-soft); border-color: var(--primary); }
+    .asd-chapter-tab.active {
+      background: var(--primary-soft); color: var(--primary); border-color: var(--primary);
+    }
+    .asd-chapter-count {
+      font-size: .75rem; font-weight: 700; padding: 2px 8px;
+      border-radius: var(--radius-pill); background: var(--border); color: var(--text-soft);
+    }
+    .asd-chapter-tab.active .asd-chapter-count { background: var(--primary); color: #fff; }
+    .asd-progress-summary { font-size: .85rem; font-weight: 600; color: var(--muted); align-self: center; }
+    .asd-mitre { font-weight: 600; opacity: .85; }
+    .asd-shared { font-weight: 600; border-style: dashed; }

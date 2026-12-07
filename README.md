@@ -25,6 +25,7 @@ A web application for organisations implementing and assessing against the **Aus
 | Feature | Description |
 |---|---|
 | Assessment tracking | 150+ AESCSF v2 practices across 11 domains with MIL-1/2/3 and anti-practice statuses |
+| ASD Essentials | The three published chapters of ASD Essentials (enterprise IT, OT, cloud — the successor to the Essential Eight, published by ASD in October 2026), assessed independently of AESCSF: 197 actions across 8 domains per chapter, each with status, owner, evidence, files and change history. See [ASD Essentials](#asd-essentials) |
 | Save button per practice | Changes are buffered locally and written to the database only on explicit Save — preventing audit log spam from every keystroke |
 | Evidence management | Evidence text, attachment links, owner, target dates, last reviewed |
 | File attachments | Upload files (up to 20 MB each) against individual practices; stored in the SQLite-backed volume |
@@ -43,6 +44,16 @@ A web application for organisations implementing and assessing against the **Aus
 | Empty states | Contextual illustrated empty and error states throughout the UI |
 | Branded login page | Custom `/login` landing page with Microsoft sign-in button |
 | On-prem deployment | Docker Compose stack — Nginx + oauth2-proxy + Node.js API + SQLite, with Caddy for automatic TLS |
+
+---
+
+## ASD Essentials
+
+ASD Essentials is structured as **principles** (outcomes, carrying an ISM identifier such as `GOV-04`), **actions** (what must be done) and **domains** (where it applies). It defines **no maturity levels**, so actions are assessed on the same implementation scale as AESCSF practices: Not Assessed, Not, Partially, Largely, Fully, N/A. Capability domains (Governance and culture; Visibility and response) apply across everything; technical domains are sequenced into three priority phases, which ASD describes as a sequencing mechanism, not a rating. Technical actions show their MITRE ATT&CK mappings, and the cloud chapter shows its per-action PaaS/SaaS shared-responsibility marker (Customer, Supplied or Provider).
+
+The content lives in `src/data/asd-essentials.json`, extracted verbatim from ASD's published chapter PDFs. Each action has a stable id of the form `ASDE-<EIT|OT|CLOUD>-<CAP|TEC>-<PRINCIPLE>-<n>` (e.g. `ASDE-EIT-CAP-GOV-01-1`). Because ids are namespaced, ASD answers are stored in the same assessment record as AESCSF practices and inherit evidence files, audit history, snapshots and RBAC with no schema change. The completion trend reports AESCSF figures and ASD figures separately so the two never distort each other.
+
+> The **cloud** chapter does not print "Priority phase" headings, so the phase on its technical domains is derived from Matrix 3 column order (a rule that exactly reproduces the stated phases for the other two chapters). It is the only derived field in the dataset.
 
 ---
 
@@ -308,6 +319,10 @@ The automated setup installs a daily cron job at 02:00 UTC that copies the SQLit
 4. Users log in and see only their assigned domains in the Assessment and Dashboard views.
 5. Users fill in evidence, status, owners, and notes and click **Save** on each practice card.
 6. The Admin can click **Load Merged View** to see a consolidated assessment combining all users' contributions.
+
+### ASD Essentials access
+
+ASD Essentials is assessed alongside AESCSF v2 and follows the same group-based access model, with one difference: its access unit is the **chapter**. In a group's **Domains** tab, `ASD Essentials for enterprise IT`, `...for OT` and `...for cloud` appear beside the AESCSF domains; the **Objectives** tab can additionally grant individual ASD principles (e.g. `ASDE-EIT-CAP-GOV-01`). Chapter rather than ASD domain, because one ASD action usually applies to several ASD domains at once, so they cannot partition work between groups. Admins and assessors see every chapter. As with AESCSF, the server enforces this on every save — an unassigned user's ASD answers are discarded.
 
 ### Admin panel
 

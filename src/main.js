@@ -12,6 +12,11 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import html2canvas from "html2canvas";
 
+// ASD Essentials (Australian Signals Directorate, Oct 2026) — the successor to
+// the Essential Eight. Assessed as a separate framework alongside AESCSF v2.
+// Content is extracted verbatim from ASD's published chapter PDFs.
+import ASD_DATA from "./data/asd-essentials.json";
+
 // Make them global for the existing code that references them as globals
 window.Chart = Chart;
 // Expose as both window.jsPDF and window.jspdf.jsPDF (CDN compat)
@@ -62,14 +67,61 @@ window.autoTable = autoTable;
       antiPattern: "not_present"
     });
 
+    /* ── ASD Essentials ───────────────────────────────────────────────────
+       A second assessable framework. Its control ids are namespaced
+       ASDE-<CHAPTER>-<CAP|TEC>-<PRINCIPLE>-<n>, so ASD answers live in the
+       same assessment blob as AESCSF practices and inherit the existing
+       save, audit, evidence-file, versioning and snapshot pipelines without
+       a storage change. The server scopes them per chapter for RBAC.
+
+       Unlike the Essential Eight there are no maturity levels: an action is
+       assessed on the same implementation scale as an AESCSF practice. */
+    const ASD_CHAPTERS = ASD_DATA.chapters || [];
+
+    const ASD_ACTIONS = ASD_CHAPTERS.flatMap(chapter =>
+      (chapter.principles || []).flatMap(principle =>
+        (principle.actions || []).map(action => ({
+          id:             action.id,
+          text:           action.text,
+          mitre:          action.mitre   || [],
+          domains:        action.domains || [],
+          principleCode:  principle.code,
+          principleTitle: principle.title,
+          layer:          principle.matrix,            // "capability" | "technical"
+          sharedResp:     action.sharedResponsibility || null,   // cloud chapter only
+          chapterId:      chapter.id,
+          chapterCode:    chapter.code,
+          chapterName:    chapter.name
+        }))
+      )
+    );
+
+    /* chapterId -> (domainId -> domain), for resolving domain names and phases */
+    const ASD_DOMAINS_BY_CHAPTER = new Map(
+      ASD_CHAPTERS.map(chapter => [chapter.id, new Map((chapter.domains || []).map(d => [d.id, d]))])
+    );
+
+    const asdDomainName = (chapterId, domainId) =>
+      ASD_DOMAINS_BY_CHAPTER.get(chapterId)?.get(domainId)?.name || domainId;
+
+    /* The RBAC domain for an ASD control is its chapter (see practiceDomain in
+       server.js): a single action usually applies to several ASD domains, so
+       ASD domains do not partition the work between groups. */
+    const ASD_RBAC_DOMAINS = ASD_CHAPTERS.map(chapter => `ASDE-${chapter.code}`);
+
     function buildInitialState() {
       const assessments = {};
       for (const practice of PRACTICES) {
         assessments[practice.practiceId] = defaultAssessment();
       }
+      /* Seed ASD actions too — updateAssessmentField() silently ignores ids
+         that are not already present. */
+      for (const action of ASD_ACTIONS) {
+        assessments[action.id] = defaultAssessment();
+      }
       return {
         version: APP_CONFIG.appVersion,
-        framework: "AESCSF v2",
+        framework: "AESCSF v2 + ASD Essentials",
         exportedAt: null,
         assessments
       };
@@ -232,28 +284,353 @@ window.autoTable = autoTable;
     }
 
     function captureOpenObjectives() {
-      const currentKeys = [...document.querySelectorAll(".objective.open[data-objective-key]")]
+      /* Scoped to #app and leaves "asd:" keys alone — those belong to the ASD
+         Essentials page, which tracks its own sections (captureOpenAsdSections). */
+      const currentKeys = [...document.querySelectorAll("#app .objective.open[data-objective-key]")]
         .map(el => el.dataset.objectiveKey)
         .filter(Boolean);
       if (currentKeys.length) {
-        openObjectiveKeys.clear();
+        [...openObjectiveKeys].filter(k => !k.startsWith("asd:")).forEach(k => openObjectiveKeys.delete(k));
         currentKeys.forEach(key => openObjectiveKeys.add(key));
       }
     }
 
+    /* ── ASD Essentials page ──────────────────────────────────────────────
+       Renders the three ASD Essentials chapters as assessable cards. It reuses
+       the AESCSF card markup hooks (.practice-card, data-practice-id,
+       data-field, .objective / [data-toggle-objective]) so the existing
+       delegated listeners (see setupDelegatedListeners("asdApp")) handle
+       saving, status colouring, evidence files and change history unchanged.
+
+       Assessment scale: ASD Essentials defines no maturity levels, so actions
+       use the same implementation scale as AESCSF's MIL-2/3 practices. */
+    const ASD_STATUS_OPTIONS = ["Not Assessed", "Not", "Partially", "Largely", "Fully", "N/A"];
+    const asdUi = { chapterId: ASD_CHAPTERS[0]?.id || null };
+
+    /* The principle is the ASD analogue of an AESCSF objective (matches
+       practiceObjectiveId in server.js): the action id minus its trailing -n. */
+    const asdObjectiveId = action => action.id.replace(/-\d+$/, "");
+
+    /* Which actions the current user may see/edit. Mirrors the AESCSF RBAC
+       filter in getFilteredPractices: admins and assessors see everything,
+       others only what their groups assign — by chapter (ASDE-<CODE>) or by
+       principle. The server enforces the same rule on save. */
+    function asdActionAllowed(action) {
+      const rbac = window.__AESCSF_RBAC__;
+      if (!rbac || rbac.role === "admin" || rbac.role === "assessor") return true;
+      return (rbac.domains || []).includes(`ASDE-${action.chapterCode}`)
+          || (rbac.objectives || []).includes(asdObjectiveId(action));
+    }
+
+    const asdAssessmentOf = action => state.assessments[action.id] || defaultAssessment();
+
+    function asdChapterStats(chapterId) {
+      const actions = ASD_ACTIONS.filter(a => a.chapterId === chapterId && asdActionAllowed(a));
+      const fully = actions.filter(a => isCompletedStatus(asdAssessmentOf(a).status)).length;
+      return { total: actions.length, fully, pct: actions.length ? Math.round(fully / actions.length * 100) : 0 };
+    }
+
+    function asdFilteredActions() {
+      const search   = (document.getElementById("asdSearchInput")?.value || "").trim().toLowerCase();
+      const domain   = document.getElementById("asdDomainFilter")?.value || "";
+      const layer    = document.getElementById("asdLayerFilter")?.value || "";
+      const status   = document.getElementById("asdStatusFilter")?.value || "";
+      return ASD_ACTIONS.filter(action => {
+        if (action.chapterId !== asdUi.chapterId || !asdActionAllowed(action)) return false;
+        const a = asdAssessmentOf(action);
+        if (domain && !action.domains.includes(domain)) return false;
+        if (layer && action.layer !== layer) return false;
+        if (status && a.status !== status) return false;
+        if (!search) return true;
+        return [
+          action.principleCode, action.principleTitle, action.text, action.mitre.join(" "),
+          action.domains.map(d => asdDomainName(action.chapterId, d)).join(" "),
+          a.owner, a.evidence, a.notes, a.gap, a.attachments
+        ].join(" ").toLowerCase().includes(search);
+      });
+    }
+
+    function renderAsdChapterTabs() {
+      const wrap = document.getElementById("asdChapterTabs");
+      if (!wrap) return;
+      wrap.innerHTML = ASD_CHAPTERS.map(chapter => {
+        const s = asdChapterStats(chapter.id);
+        const label = chapter.name.replace(/^ASD Essentials for\s*/i, "");
+        return `<button type="button" role="tab" class="asd-chapter-tab ${chapter.id === asdUi.chapterId ? "active" : ""}"
+                  data-asd-chapter="${escapeHtml(chapter.id)}" aria-selected="${chapter.id === asdUi.chapterId}">
+                  <span class="asd-chapter-name">${escapeHtml(label)}</span>
+                  <span class="asd-chapter-count">${s.fully} / ${s.total}</span>
+                </button>`;
+      }).join("");
+    }
+
+    function populateAsdDomainFilter() {
+      const sel = document.getElementById("asdDomainFilter");
+      if (!sel) return;
+      const previous = sel.value;
+      const domains = ASD_CHAPTERS.find(c => c.id === asdUi.chapterId)?.domains || [];
+      sel.innerHTML = `<option value="">All</option>` + domains.map(d =>
+        `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("");
+      sel.value = domains.some(d => d.id === previous) ? previous : "";
+    }
+
+    /* Cloud chapter only: who carries each action under PaaS and SaaS. Legend is
+       the chapter's own "Shared responsibility" section. */
+    const ASD_SHARED_RESP = {
+      C: { label: "Customer", tip: "The customer organisation both delivers and operates the controls that satisfy the action." },
+      S: { label: "Supplied", tip: "The provider supplies the required capability, but the customer organisation must configure, operate and maintain it." },
+      P: { label: "Provider", tip: "The provider implements the action; the organisation's task is to verify it." }
+    };
+    function asdSharedRespBadges(action) {
+      if (!action.sharedResp) return "";
+      return [["PaaS", action.sharedResp.paas], ["SaaS", action.sharedResp.saas]]
+        .filter(([, v]) => ASD_SHARED_RESP[v])
+        .map(([svc, v]) => `<span class="badge asd-shared" title="${escapeHtml(svc + " — " + ASD_SHARED_RESP[v].label + ": " + ASD_SHARED_RESP[v].tip)}">${svc}: ${ASD_SHARED_RESP[v].label}</span>`)
+        .join("");
+    }
+
+    function renderAsdCard(action) {
+      const a  = asdAssessmentOf(action);
+      const id = escapeHtml(action.id);
+      const domainBadges = action.domains.map(d => {
+        const dom = ASD_DOMAINS_BY_CHAPTER.get(action.chapterId)?.get(d);
+        const title = dom?.priorityPhase ? ` title="Priority phase ${dom.priorityPhase}"` : "";
+        return `<span class="badge"${title}>${escapeHtml(asdDomainName(action.chapterId, d))}</span>`;
+      }).join("");
+      const mitreBadges = action.mitre.map(m => `<span class="badge asd-mitre" title="MITRE ATT&amp;CK technique">${escapeHtml(m)}</span>`).join("");
+      return `
+        <article class="practice-card ${statusClass(a.status)}" data-practice-id="${id}">
+          <div class="practice-top">
+            <div>
+              <h3 class="practice-title">${escapeHtml(action.text)}</h3>
+              <div class="badges">
+                <span class="badge">${escapeHtml(action.principleCode)}</span>
+                ${domainBadges}
+                ${asdSharedRespBadges(action)}
+                ${mitreBadges}
+              </div>
+            </div>
+            <div class="field" style="min-width: 220px;">
+              <label class="required">Assessment Status</label>
+              <select data-field="status" class="status-select ${statusClass(a.status)}">
+                ${ASD_STATUS_OPTIONS.map(option => `<option ${a.status === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label>Owner</label>
+              <input data-field="owner" type="text" value="${escapeHtml(a.owner)}" placeholder="Responsible person or team" />
+            </div>
+            <div class="field">
+              <label>Last Reviewed</label>
+              <div class="input-wrapper"><input data-field="lastReviewed" type="date" value="${escapeHtml(a.lastReviewed)}" /></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label>Evidence</label>
+              <textarea data-field="evidence" maxlength="4000" placeholder="Record the evidence demonstrating implementation, such as policy names, screenshots, ticket references, system settings, reports, or interview notes.">${escapeHtml(a.evidence)}</textarea>
+            </div>
+            <div class="field">
+              <label>Gap / Remediation</label>
+              <textarea data-field="gap" maxlength="4000" placeholder="Describe any implementation gap, control weakness, or remediation action.">${escapeHtml(a.gap)}</textarea>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label>Notes</label>
+              <textarea data-field="notes" maxlength="4000" placeholder="Add assessment notes, assumptions, caveats, or references.">${escapeHtml(a.notes)}</textarea>
+            </div>
+            <div class="field">
+              <label>Evidence Attachment Links</label>
+              <textarea data-field="attachments" maxlength="4000" placeholder="Enter one URL, file path, SharePoint link, ticket reference, or document reference per line.">${escapeHtml(a.attachments)}</textarea>
+              <div class="attachment-preview">${renderAttachmentPreview(a.attachments)}</div>
+            </div>
+          </div>
+
+          ${APP_CONFIG.storageMode === "api" ? `
+          <div class="grid-2" style="margin-top:4px;">
+            <div class="file-upload-section">
+              <div class="file-upload-label">Uploaded Evidence Files</div>
+              <div class="file-drop-zone" data-practice-id="${id}"
+                   onclick="document.getElementById('fileInput-${id}').click()"
+                   ondragover="event.preventDefault();this.classList.add('drag-over')"
+                   ondragleave="this.classList.remove('drag-over')"
+                   ondrop="handleFileDrop(event,'${id}')">
+                <input type="file" id="fileInput-${id}" multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv,.docx,.xlsx,.pptx,.doc,.xls"
+                       onchange="handleFileInputChange(event,'${id}')">
+                Click to upload or drag &amp; drop — PDF, images, Word, Excel, CSV (max 20 MB)
+              </div>
+              <div class="uploaded-files-list" id="files-${id}">
+                <div style="color:var(--muted);font-size:.78rem;padding:4px 0;">Loading files…</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:flex-end;justify-content:space-between;padding-bottom:4px;">
+              <button class="practice-save-btn">Save changes</button>
+              <button class="file-history-btn" onclick="openHistoryModal('${id}')">&#128337; Change History</button>
+            </div>
+          </div>` : `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+            <button class="practice-save-btn">Save changes</button>
+            <button class="file-history-btn" onclick="openHistoryModal('${id}')">&#128337; Change History</button>
+          </div>`}
+        </article>`;
+    }
+
+    /* Open-section memory. Keys are prefixed "asd:" because the shared
+       openObjectiveKeys set also tracks the AESCSF page's sections. */
+    function captureOpenAsdSections() {
+      const open = [...document.querySelectorAll("#asdApp .objective.open[data-objective-key]")]
+        .map(el => el.dataset.objectiveKey);
+      if (!document.querySelector("#asdApp .objective")) return;   // nothing rendered yet
+      [...openObjectiveKeys].filter(k => k.startsWith("asd:")).forEach(k => openObjectiveKeys.delete(k));
+      open.forEach(k => openObjectiveKeys.add(k));
+    }
+
+    function renderAsdPage() {
+      const root = document.getElementById("asdApp");
+      if (!root) return;
+      if (!ASD_CHAPTERS.length) {
+        root.innerHTML = emptyStateHtml({ icon: "search", title: "ASD Essentials content unavailable", body: "The ASD Essentials data set did not load." });
+        return;
+      }
+      captureOpenAsdSections();
+      renderAsdChapterTabs();
+      populateAsdDomainFilter();
+
+      const stats = asdChapterStats(asdUi.chapterId);
+      const summary = document.getElementById("asdProgressSummary");
+      if (summary) summary.textContent = `${stats.fully} / ${stats.total} actions Fully implemented · ${stats.pct}%`;
+
+      const actions = asdFilteredActions();
+      if (!actions.length) {
+        const nothingAssigned = stats.total === 0;
+        root.innerHTML = emptyStateHtml({
+          icon: nothingAssigned ? "clipboard" : "search",
+          title: nothingAssigned ? "No ASD Essentials actions assigned" : "No actions found",
+          body: nothingAssigned
+            ? "No actions in this chapter have been assigned to you yet. Contact your administrator to get started."
+            : "No actions match the current filters. Try adjusting your search or clearing the filters.",
+          actionLabel: nothingAssigned ? null : "Clear filters",
+          actionId: nothingAssigned ? null : "asdEmptyClearFilters"
+        });
+        document.getElementById("asdEmptyClearFilters")?.addEventListener("click", clearAsdFilters);
+        return;
+      }
+
+      /* Group by principle. The same principle code can appear in both the
+         capability and technical matrices with different actions, so the layer
+         is part of the grouping key. */
+      const groups = new Map();
+      for (const action of actions) {
+        const key = `asd:${action.chapterId}|${action.layer}|${action.principleCode}`;
+        if (!groups.has(key)) groups.set(key, { key, action, actions: [] });
+        groups.get(key).actions.push(action);
+      }
+
+      root.innerHTML = [...groups.values()].map(({ key, action, actions: list }) => {
+        const done = list.filter(a => isCompletedStatus(asdAssessmentOf(a).status)).length;
+        const isOpen = openObjectiveKeys.has(key);
+        const layerLabel = action.layer === "capability" ? "Capability" : "Technical";
+        return `
+          <section class="objective ${isOpen ? "open" : ""}" data-objective-key="${escapeHtml(key)}">
+            <div class="objective-header" data-toggle-objective>
+              <div class="objective-title">
+                <h2>${escapeHtml(action.principleCode)} — ${escapeHtml(action.principleTitle)}</h2>
+                <div class="objective-Presenta">${layerLabel} · ${list.length} action${list.length === 1 ? "" : "s"}</div>
+              </div>
+              <div class="mini-progress">
+                <div class="counts">${done} / ${list.length} Fully</div>
+                <div class="progress-shell"><div class="progress-bar" style="width:${list.length ? Math.round(done / list.length * 100) : 0}%"></div></div>
+              </div>
+            </div>
+            <div class="objective-body">
+              ${list.map(renderAsdCard).join("")}
+            </div>
+          </section>`;
+      }).join("");
+    }
+
+    /* Live progress update after a status change. A full renderAsdPage() would
+       rebuild every card and drop focus mid-edit, so this only touches the
+       header summary, the chapter tab counts and each section's mini-progress. */
+    function refreshAsdProgress() {
+      const stats = asdChapterStats(asdUi.chapterId);
+      const summary = document.getElementById("asdProgressSummary");
+      if (summary) summary.textContent = `${stats.fully} / ${stats.total} actions Fully implemented · ${stats.pct}%`;
+      renderAsdChapterTabs();
+      document.querySelectorAll("#asdApp .objective").forEach(section => {
+        const cards = [...section.querySelectorAll(".practice-card[data-practice-id]")];
+        const done = cards.filter(c => isCompletedStatus((state.assessments[c.dataset.practiceId] || defaultAssessment()).status)).length;
+        const counts = section.querySelector(".mini-progress .counts");
+        const bar = section.querySelector(".mini-progress .progress-bar");
+        if (counts) counts.textContent = `${done} / ${cards.length} Fully`;
+        if (bar) bar.style.width = `${cards.length ? Math.round(done / cards.length * 100) : 0}%`;
+      });
+    }
+
+    function clearAsdFilters() {
+      ["asdSearchInput", "asdDomainFilter", "asdLayerFilter", "asdStatusFilter"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      renderAsdPage();
+    }
+
+    /* Wired once at startup. */
+    function initAsdPage() {
+      document.getElementById("asdChapterTabs")?.addEventListener("click", e => {
+        const tab = e.target.closest("[data-asd-chapter]");
+        if (!tab || tab.dataset.asdChapter === asdUi.chapterId) return;
+        captureOpenAsdSections();
+        asdUi.chapterId = tab.dataset.asdChapter;
+        const domainSel = document.getElementById("asdDomainFilter");
+        if (domainSel) domainSel.value = "";           // domain ids are chapter-scoped
+        renderAsdPage();
+      });
+      ["asdSearchInput"].forEach(id => document.getElementById(id)?.addEventListener("input", renderAsdPage));
+      ["asdDomainFilter", "asdLayerFilter", "asdStatusFilter"].forEach(id =>
+        document.getElementById(id)?.addEventListener("change", renderAsdPage));
+      document.getElementById("asdClearFiltersBtn")?.addEventListener("click", clearAsdFilters);
+      document.getElementById("asdExpandAllBtn")?.addEventListener("click", () => {
+        document.querySelectorAll("#asdApp .objective").forEach(el => {
+          el.classList.add("open");
+          openObjectiveKeys.add(el.dataset.objectiveKey);
+        });
+      });
+      document.getElementById("asdCollapseAllBtn")?.addEventListener("click", () => {
+        document.querySelectorAll("#asdApp .objective").forEach(el => {
+          el.classList.remove("open");
+          openObjectiveKeys.delete(el.dataset.objectiveKey);
+        });
+      });
+    }
+
+    /* Single source of truth for which pages each role may open. Used by both
+       setActivePage and applyRbacUI. Presentation only — the server enforces
+       the real authorisation on every request.
+       "asd" (ASD Essentials) is an assessment page, so it follows the same
+       roles as "assessment"; the read-only dashboard role has no assess access. */
+    const PAGE_ACCESS = {
+      admin:     new Set(["assessment","asd","timeline","dashboard","comparison","admin","audit","groups","summary"]),
+      assessor:  new Set(["assessment","asd","timeline","groups","summary"]),
+      user:      new Set(["assessment","asd","timeline"]),
+      dashboard: new Set(["summary","dashboard","comparison"]),
+    };
+
     function setActivePage(page) {
       const role = window.__AESCSF_RBAC__?.role || "user";
-      const PAGE_ACCESS = {
-        admin:     new Set(["assessment","timeline","dashboard","comparison","admin","audit","groups","summary"]),
-        assessor:  new Set(["assessment","timeline","groups","summary"]),
-        user:      new Set(["assessment","timeline"]),
-        dashboard: new Set(["summary","dashboard","comparison"]),
-      };
       const allowed = PAGE_ACCESS[role] || PAGE_ACCESS["user"];
       if (!allowed.has(page)) page = allowed.values().next().value;
       localStorage.setItem("aescsf_last_page", page);
       dashboardPage.classList.toggle("active", page === "dashboard");
       assessmentPage.classList.toggle("active", page === "assessment");
+      const asdPage = document.getElementById("asdPage");
+      if (asdPage) asdPage.classList.toggle("active", page === "asd");
       timelinePage.classList.toggle("active", page === "timeline");
       if (comparisonPage) comparisonPage.classList.toggle("active", page === "comparison");
       const adminPage = document.getElementById("adminPage");
@@ -282,6 +659,7 @@ window.autoTable = autoTable;
       if (page === "audit")      renderAuditLog();
       if (page === "groups")     renderGroupsPage();
       if (page === "summary")    renderExecSummary();
+      if (page === "asd")        renderAsdPage();
     }
 
     function formatDate(dateString) {
@@ -2367,8 +2745,11 @@ function buildPdfDomainRows(rows) {
 
 
 
-    function setupDelegatedListeners() {
-      const app = document.getElementById("app");
+    /* Bound once per assessment container. The ASD Essentials page renders the
+       same card markup (data-practice-id / data-field hooks), so it reuses this
+       wiring verbatim rather than duplicating the field-save logic. */
+    function setupDelegatedListeners(containerId = "app") {
+      const app = document.getElementById(containerId);
       if (!app) return;
 
       const isTextLike = el =>
@@ -2458,6 +2839,7 @@ function buildPdfDomainRows(rows) {
           updateSummary();
           saveState();
           renderDashboard();
+          if (card.closest("#asdApp")) refreshAsdProgress();
         } else if (field === "attachments") {
           /* Update attachment preview live, but wait for Save */
           const preview = input.parentElement.querySelector(".attachment-preview");
@@ -2825,15 +3207,19 @@ function buildPdfDomainRows(rows) {
       }
     });
 
+    /* Scoped to #app: the ASD Essentials page (#asdApp) renders its own
+       .objective sections and tracks its own open state. */
     document.getElementById("expandAllBtn").addEventListener("click", () => {
-      document.querySelectorAll(".objective").forEach(el => {
+      document.querySelectorAll("#app .objective").forEach(el => {
         el.classList.add("open");
         if (el.dataset.objectiveKey) openObjectiveKeys.add(el.dataset.objectiveKey);
       });
     });
     document.getElementById("collapseAllBtn").addEventListener("click", () => {
-      document.querySelectorAll(".objective").forEach(el => el.classList.remove("open"));
-      openObjectiveKeys.clear();
+      document.querySelectorAll("#app .objective").forEach(el => {
+        el.classList.remove("open");
+        if (el.dataset.objectiveKey) openObjectiveKeys.delete(el.dataset.objectiveKey);
+      });
     });
     document.getElementById("clearFiltersBtn").addEventListener("click", () => {
       searchInput.value = "";
@@ -3067,6 +3453,7 @@ function buildPdfDomainRows(rows) {
       const PAGE_COMMANDS = [
         { type:"page", label:"Dashboard",  page:"dashboard",  icon:"grid",   adminOnly:true },
         { type:"page", label:"Assessment", page:"assessment", icon:"check",  adminOnly:false },
+        { type:"page", label:"ASD Essentials", page:"asd",    icon:"check",  adminOnly:false },
         { type:"page", label:"Timeline",   page:"timeline",   icon:"clock",  adminOnly:false },
         { type:"page", label:"Comparison", page:"comparison", icon:"chart",  adminOnly:true },
         { type:"page", label:"Admin",      page:"admin",      icon:"users",  adminOnly:true },
@@ -3353,6 +3740,7 @@ function buildPdfDomainRows(rows) {
       /* Sidebar items visibility per role */
       const sidebarShow = {
         sidebarAssessmentTab:  canEdit,
+        sidebarAsdTab:         canEdit,
         sidebarTimelineTab:    canEdit,
         sidebarDashboardTab:   isAdmin || isDashOnly,
         sidebarSummaryTab:     isAdmin || isDashOnly || role === "assessor",
@@ -3381,12 +3769,6 @@ function buildPdfDomainRows(rows) {
       /* Restore last-visited page (or a role-appropriate default) now that
          we know the user's role. setActivePage at startup uses role "user" so
          pages like "summary" are blocked there; we re-apply the correct page here. */
-      const PAGE_ACCESS = {
-        admin:     new Set(["assessment","timeline","dashboard","comparison","admin","audit","groups","summary"]),
-        assessor:  new Set(["assessment","timeline","groups","summary"]),
-        user:      new Set(["assessment","timeline"]),
-        dashboard: new Set(["summary","dashboard","comparison"]),
-      };
       const allowed = PAGE_ACCESS[role] || PAGE_ACCESS["user"];
       const savedPage = localStorage.getItem("aescsf_last_page");
       const targetPage = (savedPage && allowed.has(savedPage)) ? savedPage
@@ -3464,6 +3846,8 @@ function buildPdfDomainRows(rows) {
 
     populateDomains();
     setupDelegatedListeners();
+    setupDelegatedListeners("asdApp");
+    initAsdPage();
     render();
     setActivePage("assessment"); /* temporary; applyRbacUI restores the saved page once role is known */
     initializeFromApi();
@@ -4262,13 +4646,29 @@ function buildPdfDomainRows(rows) {
 
     let _groupsState = { groups: [], selectedId: null, activeTab: "members", overviewVisible: false };
 
+    /* Group access is assigned by "domain". For AESCSF that is the practice
+       domain; for ASD Essentials it is the chapter (ASDE-EIT / ASDE-OT /
+       ASDE-CLOUD — see practiceDomain in server.js). Without these entries a
+       non-admin could never be granted ASD actions, because the server only
+       lets users save what their group is assigned. */
     function _allDomains() {
-      return [...new Set(PRACTICES.map(p => p.domain))].sort();
+      return [...new Set(PRACTICES.map(p => p.domain)), ...ASD_RBAC_DOMAINS].sort(
+        (a, b) => (a.startsWith("ASDE-") - b.startsWith("ASDE-")) || a.localeCompare(b)
+      );
+    }
+    function _domainLabel(d) {
+      const chapter = ASD_CHAPTERS.find(c => `ASDE-${c.code}` === d);
+      return chapter ? chapter.name : d;
     }
     function _allObjectives() {
       const map = new Map();
       PRACTICES.forEach(p => { if (!map.has(p.objectiveId)) map.set(p.objectiveId, p.objective); });
-      return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      ASD_ACTIONS.forEach(a => {
+        const id = asdObjectiveId(a);
+        if (!map.has(id)) map.set(id, `${a.principleTitle} (${a.chapterCode}, ${a.layer})`);
+      });
+      return [...map.entries()].sort((a, b) =>
+        (a[0].startsWith("ASDE-") - b[0].startsWith("ASDE-")) || a[0].localeCompare(b[0]));
     }
 
     /* ── Group compliance helpers ─────────────────────────────────────────── */
@@ -4768,7 +5168,7 @@ function buildPdfDomainRows(rows) {
           ${_allDomains().map(d => `
             <label class="group-domain-check-item">
               <input type="checkbox" value="${escapeHtml(d)}" ${assignedDomains.has(d) ? "checked" : ""}>
-              ${escapeHtml(d)}
+              ${escapeHtml(_domainLabel(d))}
             </label>`).join("")}
         </div>
         <button class="primary" style="font-size:.85rem" id="gdSaveDomainsBtn">Save Domain Assignments</button>
