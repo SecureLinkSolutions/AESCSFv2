@@ -755,8 +755,22 @@ function requireAdminOrAssessor(req, res, next) {
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 // Domains whose name contains a hyphen — split("-")[0] would give the wrong result
 const HYPHENATED_DOMAINS = ["THIRD-PARTIES"];
+/* ── ASD Essentials control ids ───────────────────────────────────────────
+   ASD Essentials (ASD, Oct 2026) is assessed alongside AESCSF v2. Its control
+   ids are namespaced ASDE-<CHAPTER>-<CAP|TEC>-<PRINCIPLE>-<n>, so they sit in
+   the same assessment blob, audit log, evidence files, practice versions and
+   snapshots as AESCSF practice ids without any schema change.
+
+   RBAC scopes them per chapter: the assignable "domain" for an ASD control is
+   ASDE-EIT / ASDE-OT / ASDE-CLOUD. Chapter rather than ASD domain, because a
+   single ASD action usually applies to several ASD domains at once, so an ASD
+   domain is not a partition and cannot cleanly divide work between groups. */
+const ASDE_CONTROL_ID = /^ASDE-(EIT|OT|CLOUD)-(CAP|TEC)-([A-Z]{2,4}-\d{2})-(\d+)$/;
+
 function practiceDomain(practiceId) {
   const upper = practiceId.toUpperCase();
+  const asde = ASDE_CONTROL_ID.exec(upper);
+  if (asde) return `ASDE-${asde[1]}`;
   for (const d of HYPHENATED_DOMAINS) {
     if (upper.startsWith(d + "-")) return d;
   }
@@ -764,6 +778,10 @@ function practiceDomain(practiceId) {
 }
 
 function practiceObjectiveId(practiceId) {
+  const upper = practiceId.toUpperCase();
+  const asde = ASDE_CONTROL_ID.exec(upper);
+  /* The principle is the ASD analogue of an AESCSF objective. */
+  if (asde) return `ASDE-${asde[1]}-${asde[2]}-${asde[3]}`;
   return practiceId
     .replace(/-\d+$/, '')
     .replace(/[a-z]$/, '');
@@ -1830,16 +1848,26 @@ app.get("/api/snapshots/trend", requireAuth, autoRegister, (req, res) => {
   const trend = rows.map(row => {
     try {
       const assessments = JSON.parse(row.data)?.assessments || {};
-      const entries = Object.values(assessments);
-      const total = entries.length;
-      const fully  = entries.filter(a => a.status === "Fully" || a.status === "Yes").length;
-      const largely = entries.filter(a => a.status === "Largely").length;
-      const gaps   = entries.filter(a => !["Fully","Yes","Largely","Not Assessed",""].includes(a.status)).length;
+      /* AESCSF and ASD Essentials answers share one blob. Count them
+         separately: the AESCSF figures must stay AESCSF-only, otherwise the
+         denominator silently grows by the number of ASD actions and every
+         historical point stops being comparable. */
+      const aescsf = [], asd = [];
+      for (const [id, a] of Object.entries(assessments)) {
+        (ASDE_CONTROL_ID.test(String(id).toUpperCase()) ? asd : aescsf).push(a || {});
+      }
+      const stats = (entries) => {
+        const total   = entries.length;
+        const fully   = entries.filter(a => a.status === "Fully" || a.status === "Yes").length;
+        const largely = entries.filter(a => a.status === "Largely").length;
+        const gaps    = entries.filter(a => !["Fully","Yes","Largely","Not Assessed",""].includes(a.status)).length;
+        return { total, fully, largely, gaps, completion: total ? Math.round(fully / total * 100) : 0 };
+      };
       return {
         id: row.id, label: row.label,
         date: new Date(row.created_at * 1000).toISOString().slice(0, 10),
-        total, fully, largely, gaps,
-        completion: total ? Math.round(fully / total * 100) : 0,
+        ...stats(aescsf),
+        asd: stats(asd),
       };
     } catch { return null; }
   }).filter(Boolean);
