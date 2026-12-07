@@ -325,6 +325,19 @@ Group and organisation roll-ups take the **worst** status among members who have
 
 `N/A` and unanswered are ignored (all-N/A rolls up as level `N/A`, coarse label `Not Assessed`). Group-level `level` is the fine-grained value used by ASD Essentials; `aggregate_status` is the coarse label the dashboards consume.
 
+### Org-level tiles: Compliant / In Progress / Non-Compliant
+
+The Dashboard (organisation view) and the Executive Summary split every practice's rolled-up status the same way, via one `orgBucket()` helper:
+
+| Tile | Rolled-up status |
+|---|---|
+| Compliant | `Yes` (Fully) |
+| In Progress | `Partial` or `In Progress` (Partially or Largely — some implementation exists) |
+| Non-Compliant | `No` (Not) |
+| Not Assessed | anything else |
+
+The four tiles always add up to the number of practices. This matches the heatmap colours (amber = Partial / In Progress) and the Groups page. The **personal** Dashboard and the PDF report describe one person's answers on a different scale and are labelled differently (`Largely`, `Open / Partial`), so they are not part of this split.
+
 ### What "completion" means
 
 One definition everywhere it appears (Assessment, Dashboard personal and organisation views, Executive Summary, Groups, ASD Essentials, PDF report, snapshot trend): **practices (or ASD actions) that are fully implemented ÷ all of them**.

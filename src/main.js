@@ -746,6 +746,31 @@ window.autoTable = autoTable;
        2% there and 1% on the Executive Summary. Compute it here, not inline. */
     const completionPct = (fully, total) => total ? Math.round(fully / total * 100) : 0;
 
+    /* THE org-level split of a rolled-up practice status into the four tiles
+       shown on the Dashboard (organisation view) and the Executive Summary:
+         Compliant      Yes
+         In Progress    Partial or In Progress   (some implementation exists)
+         Non-Compliant  No                       (not implemented)
+         Not Assessed   anything else
+       Partial belongs with In Progress, as it already did on the Executive
+       Summary, both heatmaps' amber colour, the Groups legend and drill-down,
+       and the scoring table (both weigh 1.5). The Dashboard used to count it as
+       Non-Compliant, so identical answers read In Progress 1 / Non-Compliant 3
+       there and 2 / 2 on the Executive Summary. Bucket here, not inline. */
+    function orgBucket(status) {
+      switch (status) {
+        case "Yes": return "compliant";
+        case "Partial": case "In Progress": return "inProgress";
+        case "No": return "nonCompliant";
+        default: return "notAssessed";
+      }
+    }
+    const orgCounts = rows => {
+      const c = { compliant: 0, inProgress: 0, nonCompliant: 0, notAssessed: 0 };
+      for (const r of rows) c[orgBucket(r.orgStatus)]++;
+      return c;
+    };
+
     function calculateMilStatus(practice, mc) {
       if (!mc || !mc.performed) {
         return practice.mil === "MIL-1" ? "No" : "Not";
@@ -1912,11 +1937,8 @@ window.autoTable = autoTable;
       });
 
       const total = rows.length;
-      const fully = rows.filter(r => r.orgStatus === "Yes").length;
-      const largely = rows.filter(r => r.orgStatus === "In Progress").length;
-      const gaps = rows.filter(r => r.orgStatus === "No" || r.orgStatus === "Partial").length;
-      const notAssessed = rows.filter(r => r.orgStatus === "Not Assessed").length;
-      const assessedCount = total - notAssessed;
+      /* `largely` = In Progress bucket, `gaps` = Non-Compliant bucket (see orgBucket). */
+      const { compliant: fully, inProgress: largely, nonCompliant: gaps, notAssessed } = orgCounts(rows);
       const completion = completionPct(fully, total);
 
       const GAP_ORDER = { "No": 0, "Partial": 1, "In Progress": 2 };
@@ -1928,11 +1950,7 @@ window.autoTable = autoTable;
       const domains = [...new Set(PRACTICES.map(p => p.domain))].sort();
       const domainRows = domains.map(domain => {
         const dRows = rows.filter(r => r.practice.domain === domain);
-        const dFully = dRows.filter(r => r.orgStatus === "Yes").length;
-        const dLargely = dRows.filter(r => r.orgStatus === "In Progress").length;
-        const dGaps = dRows.filter(r => r.orgStatus === "No" || r.orgStatus === "Partial").length;
-        const dNotAssessed = dRows.filter(r => r.orgStatus === "Not Assessed").length;
-        const dAssessed = dRows.length - dNotAssessed;
+        const { compliant: dFully, inProgress: dLargely, nonCompliant: dGaps, notAssessed: dNotAssessed } = orgCounts(dRows);
         const scoreTotal = dRows.reduce((sum, r) => sum + (GOM_SCORE[r.orgStatus] ?? 0), 0);
         const score = dRows.length ? Number((scoreTotal / dRows.length).toFixed(2)) : 0;
         return {
@@ -2439,15 +2457,14 @@ window.autoTable = autoTable;
         /* Aggregate stats from group data */
         let fully = 0, largely = 0, gaps = 0, notAssessed = 0, total = PRACTICES.length;
         if (groupData) {
-          for (const p of PRACTICES) {
+          const orgRows = PRACTICES.map(p => {
             const pd = groupData[p.practiceId];
-            if (!pd?.groups?.length) { notAssessed++; continue; }
-            const orgStatus = pd.groups.reduce((w, g) => gomWorstCase(w, g.aggregate_status), "Not Assessed");
-            if (orgStatus === "Yes") fully++;
-            else if (orgStatus === "Partial" || orgStatus === "In Progress") largely++;
-            else if (orgStatus === "No") gaps++;
-            else notAssessed++;
-          }
+            const orgStatus = pd?.groups?.length
+              ? pd.groups.reduce((w, g) => gomWorstCase(w, g.aggregate_status), "Not Assessed")
+              : "Not Assessed";
+            return { orgStatus };
+          });
+          ({ compliant: fully, inProgress: largely, nonCompliant: gaps, notAssessed } = orgCounts(orgRows));
         }
         const completion = completionPct(fully, total);
 
