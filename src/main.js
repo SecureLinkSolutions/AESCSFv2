@@ -1995,7 +1995,10 @@ window.autoTable = autoTable;
 
     async function _renderDashboardInner() {
       const role = window.__AESCSF_RBAC__?.role;
-      const useGroupData = (role === "admin" || role === "assessor") && APP_CONFIG.storageMode === "api";
+      /* The read-only dashboard role gets the org view too. Without this it was
+         shown its own (empty) assessment as if it were the organisation's:
+         "354 open gaps, 0% complete". The org roll-up it reads is member-free. */
+      const useGroupData = (role === "admin" || role === "assessor" || role === "dashboard") && APP_CONFIG.storageMode === "api";
 
       if (useGroupData) {
         // Show brief loading state
@@ -2230,19 +2233,19 @@ window.autoTable = autoTable;
        Org-level view: every group's members' answers rolled up, like the AESCSF
        sections above it.
 
-       Why this does not use the endpoint's `aggregate_status`: the server
-       aggregates with a Yes/No/Partial/In Progress scale and treats any other
-       value as "Not Assessed". ASD uses Fully/Largely/Partially/Not, so every
-       ASD action would read as not assessed. The endpoint does return each
-       group's raw member statuses, so ASD is aggregated here from those.
+       Uses each group's fine-grained `level` (Fully/Largely/Partially/Not/N/A/
+       Not Assessed) rather than the coarse `aggregate_status`, which folds
+       those into Yes/In Progress/Partial/No and has no N/A. The level is the
+       server's roll-up of that group's members, so no individual answers are
+       needed here — which is what lets the read-only dashboard role see this.
 
-       Semantics match the AESCSF roll-up: an action's org status is the worst
-       status among members who have answered (a member who has not answered
-       does not drag it down); with no answers it is "Not Assessed". Actions no
-       group is assigned to are Not Assessed, so completion is Fully / ALL
-       actions — the same denominator as the ASD page and the PDF. */
+       An action's org status is the worst level across the groups responsible
+       for it; a group that has not answered does not drag it down; with no
+       answers it is "Not Assessed". Actions no group is assigned to are Not
+       Assessed, so completion is Fully / ALL actions — the same denominator as
+       the ASD page and the PDF. */
     const ASD_EXEC_RANK = { "Not": 0, "Partially": 1, "Largely": 2, "Fully": 3 };   // worst -> best
-    const ASD_LEGACY_STATUS = { "Yes": "Fully", "No": "Not", "Partial": "Partially", "In Progress": "Partially" };
+    const ASD_LEGACY_STATUS = { "Yes": "Fully", "No": "Not", "Partial": "Partially", "In Progress": "Largely" };
 
     function asdWorstStatus(statuses) {
       let worst = null, sawNA = false;
@@ -2259,9 +2262,7 @@ window.autoTable = autoTable;
       const meta = groupData._groups_meta || {};
       const rows = ASD_ACTIONS.map(action => {
         const groups = groupData[action.id]?.groups || [];
-        const status = groups.length
-          ? asdWorstStatus(groups.flatMap(g => (g.members || []).map(m => m.assessment?.status)))
-          : "Not Assessed";
+        const status = groups.length ? asdWorstStatus(groups.map(g => g.level)) : "Not Assessed";
         return { action, status, groupNames: groups.map(g => g.group_name) };
       });
 
@@ -2287,7 +2288,7 @@ window.autoTable = autoTable;
           let fully = 0, answered = 0;
           for (const a of inScope) {
             const g = groupData[a.id]?.groups?.find(x => String(x.group_id) === String(gid));
-            const st = g ? asdWorstStatus((g.members || []).map(m => m.assessment?.status)) : "Not Assessed";
+            const st = g ? asdWorstStatus([g.level]) : "Not Assessed";
             if (st === "Fully") fully++;
             if (st !== "Not Assessed" && st !== "N/A") answered++;
           }
@@ -2381,7 +2382,7 @@ window.autoTable = autoTable;
         const [groupData, trendData, orgGoals] = await Promise.all([
           _getOrgGroupData().catch(() => null),
           fetch(`${APP_CONFIG.apiBaseUrl}/snapshots/trend`, { credentials: "same-origin" }).then(r => r.ok ? r.json() : []).catch(() => []),
-          adminFetch("/admin/org-goals").then(r => r.ok ? r.json() : []).catch(() => []),
+          adminFetch("/org-goals").then(r => r.ok ? r.json() : []).catch(() => []),
         ]);
 
         /* Build goal banners for all goals */
@@ -2492,7 +2493,7 @@ window.autoTable = autoTable;
               return { practice: p, orgStatus, groups: pd.groups.map(g => g.group_name) };
             })
             .filter(Boolean)
-            .sort((a, b) => (GOM_PRIORITY[a.orgStatus] ?? 3) - (GOM_PRIORITY[b.orgStatus] ?? 3))
+            .sort((a, b) => (GOM_PRIORITY[a.orgStatus] ?? 4) - (GOM_PRIORITY[b.orgStatus] ?? 4))
             .slice(0, 8);
           if (gapRows.length) {
             const sc = s => ({ "No": "tag-no", "Partial": "tag-partial", "In Progress": "tag-partial" }[s] || "");
@@ -5037,17 +5038,24 @@ function buildPdfDomainRows(rows) {
 
     /* ── Group compliance helpers ─────────────────────────────────────────── */
 
-    const GOM_PRIORITY = { "No": 0, "Partial": 1, "In Progress": 1, "Yes": 2, "Not Assessed": 3 };
+    /* Strict worst -> best. Partial and In Progress used to share a rank, so
+       which of two disagreeing groups "won" depended on iteration order.
+       "Not Assessed" ranks above everything so it never wins a worst-case. */
+    const GOM_PRIORITY = { "No": 0, "Partial": 1, "In Progress": 2, "Yes": 3, "Not Assessed": 4 };
     function gomWorstCase(a, b) {
-      return (GOM_PRIORITY[a] ?? 3) <= (GOM_PRIORITY[b] ?? 3) ? a : b;
+      return (GOM_PRIORITY[a] ?? 4) <= (GOM_PRIORITY[b] ?? 4) ? a : b;
     }
     function gomClass(s) {
       return { "Yes": "gom-yes", "Partial": "gom-partial", "In Progress": "gom-partial", "No": "gom-no" }[s] || "gom-na";
     }
     function gomLabel(s) { return s === "Not Assessed" ? "—" : s; }
 
+    /* Org-level roll-up. Uses the member-free summary endpoint, not
+       /admin/group-responses: nothing built from this needs individual members
+       (names, evidence), the payload is far smaller, and — unlike the admin
+       endpoint — the read-only dashboard role is allowed to read it. */
     async function _loadGroupResponseData() {
-      const r = await adminFetch("/admin/group-responses");
+      const r = await adminFetch("/summary/org");
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r.json();
     }
@@ -5071,7 +5079,7 @@ function buildPdfDomainRows(rows) {
           ...PRACTICES.filter(p => gObjs.includes(p.objectiveId)).map(p => p.domain)
         ])];
         groupMap[gid] = {
-          id: gid, name: meta.name, memberCount: 0,
+          id: gid, name: meta.name, memberCount: meta.member_count ?? 0,   // real membership, not 'members who answered'
           domains: Object.fromEntries(allDomains.map(d => [d, "Not Assessed"])),
           domainYes: {}, domainTotal: {},
           totalPractices: 0, yesPractices: 0,
@@ -5087,7 +5095,7 @@ function buildPdfDomainRows(rows) {
         for (const g of pData.groups) {
           if (!groupMap[g.group_id]) continue; // group not in meta; skip
           const gm = groupMap[g.group_id];
-          gm.memberCount = Math.max(gm.memberCount, g.members.length);
+          gm.memberCount = Math.max(gm.memberCount, g.member_count ?? g.members?.length ?? 0);
           gm.domains[practice.domain] = gomWorstCase(gm.domains[practice.domain], g.aggregate_status);
           gm.totalPractices++;
           if (g.aggregate_status === "Yes") gm.yesPractices++;

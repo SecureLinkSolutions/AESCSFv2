@@ -752,6 +752,14 @@ function requireAdminOrAssessor(req, res, next) {
   next();
 }
 
+/* Read-only organisation view: admins, assessors, and the dashboard role. */
+function requireOrgViewer(req, res, next) {
+  if (!req.dbUser || !["admin", "assessor", "dashboard"].includes(req.dbUser.role)) {
+    return res.status(403).json({ error: "Organisation summary access required" });
+  }
+  next();
+}
+
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 // Domains whose name contains a hyphen — split("-")[0] would give the wrong result
 const HYPHENATED_DOMAINS = ["THIRD-PARTIES"];
@@ -1187,21 +1195,32 @@ app.put("/api/admin/org-goal", requireAuth, autoRegister, requireAdminOrAssessor
 
 /* ── Multi-goal endpoints ─────────────────────────────────────────────────── */
 
-app.get("/api/admin/org-goals", requireAuth, autoRegister, requireAdminOrAssessor, (req, res) => {
+/* Goals are non-sensitive (name, target profile, date) and shown on the
+ * Executive Summary, so the read-only dashboard role may read them. Editing
+ * stays admin/assessor-only (PUT /api/admin/org-goals). */
+function readOrgGoals(tenant) {
   /* Try new array key first */
-  const row = db.prepare("SELECT value FROM tenant_settings WHERE tenant_id = ? AND key = 'org_goals'").get(req.user.tenant);
+  const row = db.prepare("SELECT value FROM tenant_settings WHERE tenant_id = ? AND key = 'org_goals'").get(tenant);
   if (row) {
-    try { return res.json(JSON.parse(row.value)); } catch {}
+    try { return JSON.parse(row.value); } catch {}
   }
   /* Migrate from old single-goal key */
-  const old = db.prepare("SELECT value FROM tenant_settings WHERE tenant_id = ? AND key = 'org_goal'").get(req.user.tenant);
+  const old = db.prepare("SELECT value FROM tenant_settings WHERE tenant_id = ? AND key = 'org_goal'").get(tenant);
   if (old) {
     try {
       const g = JSON.parse(old.value);
-      if (g.goalName || g.targetSp || g.targetDate) return res.json([g]);
+      if (g.goalName || g.targetSp || g.targetDate) return [g];
     } catch {}
   }
-  res.json([]);
+  return [];
+}
+
+app.get("/api/admin/org-goals", requireAuth, autoRegister, requireAdminOrAssessor, (req, res) => {
+  res.json(readOrgGoals(req.user.tenant));
+});
+
+app.get("/api/org-goals", requireAuth, autoRegister, requireOrgViewer, (req, res) => {
+  res.json(readOrgGoals(req.user.tenant));
 });
 
 app.put("/api/admin/org-goals", requireAuth, autoRegister, requireAdminOrAssessor, (req, res) => {
@@ -1368,15 +1387,58 @@ app.get("/api/groups/:id/results", requireAuth, autoRegister, requireAdminOrAsse
 
 /* ── Group multi-respondent & endorsement routes ─────────────────────────── */
 
-const STATUS_PRIORITY = { "No": 0, "Partial": 1, "In Progress": 1, "Yes": 2, "Not Assessed": 3 };
-function groupWorstCase(statuses) {
-  return statuses.reduce((w, s) =>
-    (STATUS_PRIORITY[s] ?? 3) < (STATUS_PRIORITY[w] ?? 3) ? s : w, "Not Assessed");
-}
+/* Org roll-up scale, worst -> best.
+ *
+ * Each level has a fine-grained name (`level`, what ASD Essentials and the
+ * detailed views use) and the coarse label (`label`) the dashboard code has
+ * always consumed as `aggregate_status`. The aliases cover every status the
+ * app can store, across both frameworks and the anti-pattern scale:
+ *   MIL-1 practices:      Yes / No
+ *   MIL-2/3 and ASD:      Not / Partially / Largely / Fully
+ *   anti-patterns:        Present (bad) / Not Present (good)
+ *
+ * This used to recognise only Yes/No/Partial/In Progress and treated every
+ * other value as "Not Assessed", so a "Fully" answer on any MIL-2/3 practice
+ * (or any ASD action) vanished from every org roll-up. It also ranked Partial
+ * and In Progress equally, so the "worst" of two disagreeing groups was an
+ * accident of ordering. The ranking is now strict.
+ *
+ * Unanswered ("Not Assessed") and N/A members are ignored, matching the
+ * existing semantics: a member who has not answered does not drag a group
+ * down; a group with no answers is "Not Assessed". If every answer is N/A the
+ * fine level is "N/A" (the coarse label stays "Not Assessed" so the dashboard
+ * tile arithmetic is unchanged). */
+const ROLLUP_LEVELS = [
+  { level: "Not",       label: "No",          aliases: ["Not", "No", "Present"] },
+  { level: "Partially", label: "Partial",     aliases: ["Partially", "Partial"] },
+  { level: "Largely",   label: "In Progress", aliases: ["Largely", "In Progress"] },
+  { level: "Fully",     label: "Yes",         aliases: ["Fully", "Yes", "Not Present"] },
+];
+const ROLLUP_INDEX = new Map(ROLLUP_LEVELS.flatMap((l, i) => l.aliases.map(a => [a, i])));
 
-app.get("/api/admin/group-responses", requireAuth, autoRegister, requireAdminOrAssessor, (req, res) => {
-  try {
-    const groups    = stmtListGroups.all(req.user.tenant);
+function rollupStatuses(statuses) {
+  let worst = -1, sawNA = false;
+  for (const raw of statuses) {
+    const i = ROLLUP_INDEX.get(raw);
+    if (i !== undefined) { if (worst === -1 || i < worst) worst = i; }
+    else if (raw === "N/A") sawNA = true;
+  }
+  if (worst !== -1) return { level: ROLLUP_LEVELS[worst].level, label: ROLLUP_LEVELS[worst].label };
+  return { level: sawNA ? "N/A" : "Not Assessed", label: "Not Assessed" };
+}
+const groupWorstCase = statuses => rollupStatuses(statuses).label;
+
+/**
+ * Per-practice, per-group roll-up for a tenant.
+ *
+ * withMembers=true  -> admin/assessor view: includes every member's answer
+ *                      (name, email, evidence) and ungrouped users.
+ * withMembers=false -> safe for the read-only dashboard role: statuses and
+ *                      counts only. No identities, no evidence text, no
+ *                      ungrouped users.
+ */
+function buildGroupResponses(tenant, { withMembers }) {
+    const groups    = stmtListGroups.all(tenant);
     const groupById = Object.fromEntries(groups.map(g => [g.id, g]));
 
     // Load each group's domain/objective assignments
@@ -1388,7 +1450,7 @@ app.get("/api/admin/group-responses", requireAuth, autoRegister, requireAdminOrA
       const gObjIds  = stmtGetGroupObjectives.all(g.id).map(r => r.objective_id);
       groupDomainSets[g.id] = new Set(gDomains);
       groupObjSets[g.id]    = new Set(gObjIds);
-      groupsMeta[g.id]      = { name: g.name, domains: gDomains, objectives: gObjIds };
+      groupsMeta[g.id]      = { name: g.name, domains: gDomains, objectives: gObjIds, member_count: stmtGetGroupMemberCount.get(g.id)?.n || 0 };
     }
 
     const userGroupMap = {};
@@ -1396,12 +1458,12 @@ app.get("/api/admin/group-responses", requireAuth, autoRegister, requireAdminOrA
       for (const m of stmtGetGroupMembers.all(g.id)) userGroupMap[m.oid] = g.id;
     }
 
-    const allUsers = stmtGetUsersByTenant.all(req.user.tenant);
+    const allUsers = stmtGetUsersByTenant.all(tenant);
     const usersByOid = Object.fromEntries(allUsers.map(u => [u.oid, u]));
 
     const allRows = db.prepare(
       "SELECT user_oid, data FROM assessments WHERE tenant_id = ?"
-    ).all(req.user.tenant);
+    ).all(tenant);
 
     const byPractice = {};
     for (const row of allRows) {
@@ -1429,20 +1491,44 @@ app.get("/api/admin/group-responses", requireAuth, autoRegister, requireAdminOrA
 
     const result = { _groups_meta: groupsMeta };
     for (const [practiceId, { groups, ungrouped }] of Object.entries(byPractice)) {
+      if (!withMembers && !Object.keys(groups).length) continue;   // nothing a summary can say
       result[practiceId] = {
-        groups: Object.entries(groups).map(([gid, members]) => ({
-          group_id:         Number(gid),
-          group_name:       groupById[gid]?.name || `Group ${gid}`,
-          aggregate_status: groupWorstCase(members.map(m => m.assessment?.status || "Not Assessed")),
-          members
-        })).sort((a, b) => a.group_name.localeCompare(b.group_name)),
-        ungrouped
+        groups: Object.entries(groups).map(([gid, members]) => {
+          const roll = rollupStatuses(members.map(m => m.assessment?.status));
+          return {
+            group_id:         Number(gid),
+            group_name:       groupById[gid]?.name || `Group ${gid}`,
+            aggregate_status: roll.label,
+            level:            roll.level,
+            member_count:     members.length,
+            ...(withMembers ? { members } : {})
+          };
+        }).sort((a, b) => a.group_name.localeCompare(b.group_name)),
+        ...(withMembers ? { ungrouped } : {})
       };
     }
-    res.json(result);
+    return result;
+}
+
+app.get("/api/admin/group-responses", requireAuth, autoRegister, requireAdminOrAssessor, (req, res) => {
+  try {
+    res.json(buildGroupResponses(req.user.tenant, { withMembers: true }));
   } catch (err) {
     console.error("[AESCSF API] Group responses error:", err);
     res.status(500).json({ error: "Failed to load group responses" });
+  }
+});
+
+/* Org-level roll-up for the Executive Summary / dashboard. Unlike
+ * /api/admin/group-responses this carries no member identities, evidence or
+ * ungrouped users, which is what makes it safe to expose to the read-only
+ * dashboard role. */
+app.get("/api/summary/org", requireAuth, autoRegister, requireOrgViewer, (req, res) => {
+  try {
+    res.json(buildGroupResponses(req.user.tenant, { withMembers: false }));
+  } catch (err) {
+    console.error("[AESCSF API] Org summary error:", err);
+    res.status(500).json({ error: "Failed to load organisation summary" });
   }
 });
 

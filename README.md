@@ -312,6 +312,19 @@ The automated setup installs a daily cron job at 02:00 UTC that copies the SQLit
 | **Admin** (Assessment Master) | All 11 domains | All domains | Yes |
 | **User** | Assigned domains only | Assigned domains only | No |
 
+### Organisation roll-up status scale
+
+Group and organisation roll-ups take the **worst** status among members who have answered (a member who has not answered does not drag a group down). The scale, worst to best, covers every status the app stores:
+
+| Level | Coarse label | Statuses |
+|---|---|---|
+| Not | No | `Not`, `No`, `Present` (anti-pattern) |
+| Partially | Partial | `Partially`, `Partial` |
+| Largely | In Progress | `Largely`, `In Progress` |
+| Fully | Yes | `Fully`, `Yes`, `Not Present` (anti-pattern) |
+
+`N/A` and unanswered are ignored (all-N/A rolls up as level `N/A`, coarse label `Not Assessed`). Group-level `level` is the fine-grained value used by ASD Essentials; `aggregate_status` is the coarse label the dashboards consume.
+
 ### How it works
 
 1. Every user who completes Microsoft sign-in is automatically registered in the database.
@@ -345,8 +358,10 @@ All role and domain assignment changes are written to the audit log.
 | `PUT` | `/api/assessment` | User | Save own assessment (restricted to assigned domains for non-admins) |
 | `GET` | `/api/admin/users` | Admin | List all registered users with roles and assignments |
 | `PUT` | `/api/admin/users/:oid/role` | Admin | Set a user's role (`admin` or `user`) |
-| `PUT` | `/api/admin/users/:oid/assignments` | Admin | Set a user's domain list |
 | `GET` | `/api/admin/assessment/merged` | Admin | Merged assessment from all users |
+| `GET` | `/api/admin/group-responses` | Admin / Assessor | Per-practice roll-up by group, **including each member's answer** (name, email, evidence) and ungrouped users |
+| `GET` | `/api/summary/org` | Admin / Assessor / Dashboard | The same roll-up with **no member identities, evidence or ungrouped users** — statuses and counts only. Safe for the read-only dashboard role; feeds the Executive Summary and Dashboard |
+| `GET` | `/api/org-goals` | Admin / Assessor / Dashboard | Read-only organisation goals (editing stays at `/api/admin/org-goals`, Admin / Assessor) |
 | `GET` | `/api/snapshots` | User | List saved snapshots |
 | `POST` | `/api/snapshots` | User | Save a named snapshot |
 | `GET` | `/api/snapshots/:id` | User | Load a specific snapshot |
