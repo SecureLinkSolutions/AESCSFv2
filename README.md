@@ -30,6 +30,7 @@ A web application for organisations implementing and assessing against the **Aus
 | Evidence management | Evidence text, attachment links, owner, target dates, last reviewed |
 | File attachments | Upload files (up to 20 MB each) against individual practices; stored in the SQLite-backed volume |
 | Dashboard | Executive summary, domain maturity radar chart, completion and gap metrics |
+| Executive Summary | Organisation-level view for stakeholders: goal progress, group compliance heatmap, priority gaps and completion trend, with an ASD Essentials section (status totals, per-chapter progress, group × chapter heatmap, priority gaps, and an ASD series on the trend chart) |
 | Remediation timeline | Chronological view of target dates with overdue indicators |
 | Year-on-year comparison | Save named snapshots to the database; select any two to compare domain scores, status distribution, gap delta, and a full practice change register |
 | Audit log | Immutable per-field change log — who changed what value on which practice and when; exportable as CSV; configurable automatic retention and admin purge |

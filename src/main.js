@@ -2226,6 +2226,152 @@ window.autoTable = autoTable;
       }
     }
 
+    /* ── ASD Essentials on the Executive Summary ──────────────────────────
+       Org-level view: every group's members' answers rolled up, like the AESCSF
+       sections above it.
+
+       Why this does not use the endpoint's `aggregate_status`: the server
+       aggregates with a Yes/No/Partial/In Progress scale and treats any other
+       value as "Not Assessed". ASD uses Fully/Largely/Partially/Not, so every
+       ASD action would read as not assessed. The endpoint does return each
+       group's raw member statuses, so ASD is aggregated here from those.
+
+       Semantics match the AESCSF roll-up: an action's org status is the worst
+       status among members who have answered (a member who has not answered
+       does not drag it down); with no answers it is "Not Assessed". Actions no
+       group is assigned to are Not Assessed, so completion is Fully / ALL
+       actions — the same denominator as the ASD page and the PDF. */
+    const ASD_EXEC_RANK = { "Not": 0, "Partially": 1, "Largely": 2, "Fully": 3 };   // worst -> best
+    const ASD_LEGACY_STATUS = { "Yes": "Fully", "No": "Not", "Partial": "Partially", "In Progress": "Partially" };
+
+    function asdWorstStatus(statuses) {
+      let worst = null, sawNA = false;
+      for (const raw of statuses) {
+        const st = ASD_LEGACY_STATUS[raw] || raw;
+        if (Object.hasOwn(ASD_EXEC_RANK, st)) {
+          if (worst === null || ASD_EXEC_RANK[st] < ASD_EXEC_RANK[worst]) worst = st;
+        } else if (st === "N/A") sawNA = true;
+      }
+      return worst ?? (sawNA ? "N/A" : "Not Assessed");
+    }
+
+    function buildAsdExecData(groupData) {
+      const meta = groupData._groups_meta || {};
+      const rows = ASD_ACTIONS.map(action => {
+        const groups = groupData[action.id]?.groups || [];
+        const status = groups.length
+          ? asdWorstStatus(groups.flatMap(g => (g.members || []).map(m => m.assessment?.status)))
+          : "Not Assessed";
+        return { action, status, groupNames: groups.map(g => g.group_name) };
+      });
+
+      const count = list => {
+        const c = { fully: 0, largely: 0, partial: 0, not: 0, notAssessed: 0, na: 0 };
+        for (const r of list) c[asdStatusBucket(r.status)]++;
+        return { total: list.length, ...c, pct: list.length ? Math.round(c.fully / list.length * 100) : 0 };
+      };
+      const chapters = ASD_CHAPTERS.map(chapter => ({
+        id: chapter.id, label: asdChapterLabel(chapter),
+        ...count(rows.filter(r => r.action.chapterId === chapter.id))
+      }));
+
+      /* Group x chapter: of the actions a group is responsible for, how many are
+         Fully implemented by that group. Responsibility mirrors RBAC: the whole
+         chapter if assigned, or individual principles. */
+      const groups = Object.entries(meta).map(([gid, gm]) => {
+        const cells = chapters.map(ch => {
+          const chapter = ASD_CHAPTERS.find(c => c.id === ch.id);
+          const inScope = ASD_ACTIONS.filter(a => a.chapterId === ch.id &&
+            ((gm.domains || []).includes(`ASDE-${chapter.code}`) || (gm.objectives || []).includes(asdObjectiveId(a))));
+          if (!inScope.length) return null;
+          let fully = 0, answered = 0;
+          for (const a of inScope) {
+            const g = groupData[a.id]?.groups?.find(x => String(x.group_id) === String(gid));
+            const st = g ? asdWorstStatus((g.members || []).map(m => m.assessment?.status)) : "Not Assessed";
+            if (st === "Fully") fully++;
+            if (st !== "Not Assessed" && st !== "N/A") answered++;
+          }
+          return { total: inScope.length, fully, answered, pct: Math.round(fully / inScope.length * 100) };
+        });
+        return { id: gid, name: gm.name, cells };
+      }).filter(g => g.cells.some(Boolean)).sort((a, b) => a.name.localeCompare(b.name));
+
+      const gapOrder = ["Not", "Partially", "Largely"];
+      const gaps = rows.filter(r => gapOrder.includes(r.status))
+        .sort((a, b) => gapOrder.indexOf(a.status) - gapOrder.indexOf(b.status))
+        .slice(0, 8);
+
+      return { totals: count(rows), chapters, groups, gaps };
+    }
+
+    function asdExecHtml(groupData) {
+      if (!ASD_CHAPTERS.length) return "";
+      const head = `<h2 class="exec-framework-title">ASD Essentials</h2>`;
+      /* Org roll-ups need group data, which only admins and assessors can read.
+         Say so rather than show a wall of misleading zeros. */
+      if (!groupData) {
+        return head + `<p class="exec-framework-note">Organisation-level ASD Essentials results are available to administrators and assessors.</p>`;
+      }
+      const d = buildAsdExecData(groupData);
+      const t = d.totals;
+      const stat = (label, value, cls = "") => `<div class="exec-stat"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`;
+      const statsHtml = `<div class="exec-stat-row">
+          ${stat("Fully", t.fully, "compliant")}${stat("Largely", t.largely, "inprogress")}${stat("Partially", t.partial, "inprogress")}
+          ${stat("Not", t.not, "noncompliant")}${stat("Not Assessed", t.notAssessed)}${stat("Overall Completion", t.pct + "%")}
+        </div>`;
+      const chapterHtml = d.chapters.map(c => `<div class="exec-summary-goal" style="margin-bottom:10px;">
+          <div>
+            <div class="exec-goal-label">Chapter</div>
+            <div class="exec-goal-name">${escapeHtml(c.label)}</div>
+            <div class="exec-goal-meta">${c.total} actions${c.na ? ` · ${c.na} N/A` : ""}</div>
+          </div>
+          <div class="exec-goal-bar-wrap">
+            <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">${c.fully} / ${c.total} actions (${c.pct}%)</div>
+            <div class="exec-goal-bar-shell"><div class="exec-goal-bar-fill" style="width:${c.pct}%"></div></div>
+          </div>
+        </div>`).join("");
+
+      let heatmapHtml = "";
+      if (d.groups.length) {
+        const cls = pct => pct >= 80 ? "hm-yes" : pct >= 50 ? "hm-partial" : "hm-no";
+        heatmapHtml = `<section class="dashboard-panel dashboard-panel-span" style="margin-bottom:22px;">
+          <div class="panel-header"><div><h3>ASD Essentials by Group</h3><div class="footer-note">Share of each group's assigned actions that are Fully implemented.</div></div></div>
+          <div class="exec-heatmap"><table>
+            <thead><tr><th>Group</th>${d.chapters.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
+            <tbody>${d.groups.map(g => `<tr>
+              <td style="font-weight:600;">${escapeHtml(g.name)}</td>
+              ${g.cells.map(cell => {
+                if (!cell) return `<td class="hm-na">—</td>`;
+                if (!cell.answered) return `<td class="hm-na" title="${cell.total} actions assigned, none assessed yet">Not assessed</td>`;
+                return `<td class="${cls(cell.pct)}" title="${cell.fully} / ${cell.total} actions Fully implemented; ${cell.answered} answered">${cell.pct}%</td>`;
+              }).join("")}
+            </tr>`).join("")}</tbody>
+          </table></div>
+        </section>`;
+      }
+
+      let gapsHtml = "";
+      if (d.gaps.length) {
+        const sc = st => ({ "Not": "tag-no", "Partially": "tag-partial", "Largely": "tag-partial" }[st] || "");
+        const clip = (txt, n) => txt.length > n ? txt.slice(0, n - 1) + "…" : txt;
+        gapsHtml = `<section class="dashboard-panel dashboard-panel-span">
+          <div class="panel-header"><div><h3>ASD Essentials Priority Gaps</h3><div class="footer-note">Actions not yet Fully implemented, worst-first.</div></div></div>
+          <table class="exec-top-gaps">
+            <thead><tr><th>Action</th><th>Chapter</th><th>Status</th><th>Responsible Groups</th></tr></thead>
+            <tbody>${d.gaps.map(r => `<tr>
+              <td><strong>${escapeHtml(r.action.principleCode)}</strong> ${escapeHtml(clip(r.action.text, 150))}</td>
+              <td>${escapeHtml(asdChapterLabel(ASD_CHAPTERS.find(c => c.id === r.action.chapterId)))}</td>
+              <td><span class="badge ${sc(r.status)}">${escapeHtml(r.status)}</span></td>
+              <td style="color:var(--muted);font-size:.8rem;">${r.groupNames.map(escapeHtml).join(", ") || "—"}</td>
+            </tr>`).join("")}</tbody>
+          </table>
+        </section>`;
+      }
+      return head
+        + `<p class="exec-framework-note">Principles, actions and domains published by the Australian Signals Directorate. ASD Essentials defines no maturity levels.</p>`
+        + statsHtml + chapterHtml + heatmapHtml + gapsHtml;
+    }
+
     async function renderExecSummary() {
       const content = document.getElementById("execSummaryContent");
       if (!content || content.dataset.loading === "1") return;
@@ -2373,23 +2519,31 @@ window.autoTable = autoTable;
           <div id="execTrendWrap" class="chart-wrap" style="height:200px;"></div>
         </section>`;
 
-        content.innerHTML = goalHtml + statsHtml + trendHtml + heatmapHtml + gapsHtml;
+        content.innerHTML = goalHtml + statsHtml + trendHtml + heatmapHtml + gapsHtml + asdExecHtml(groupData);
 
         /* Render trend mini chart */
         if (trendData.length >= 2 && window.Chart) {
           const cc = getChartColors();
+          const hasAsdTrend = trendData.some(d => d.asd && d.asd.total > 0);
           new Chart(document.getElementById("execTrendWrap").appendChild(document.createElement("canvas")), {
             type: "line",
             data: {
               labels: trendData.map(d => d.label || d.date),
-              datasets: [{ label: "Completion %", data: trendData.map(d => d.completion),
-                fill: true, tension: 0.35, backgroundColor: cc.domain.bg, borderColor: cc.domain.border,
-                pointBackgroundColor: cc.domain.point, borderWidth: 2 }]
+              datasets: [
+                { label: hasAsdTrend ? "AESCSF v2" : "Completion %", data: trendData.map(d => d.completion),
+                  fill: true, tension: 0.35, backgroundColor: cc.domain.bg, borderColor: cc.domain.border,
+                  pointBackgroundColor: cc.domain.point, borderWidth: 2 },
+                /* null (not 0) for snapshots taken before any ASD data existed, so
+                   the line starts where ASD tracking starts instead of at a false 0%. */
+                ...(hasAsdTrend ? [{ label: "ASD Essentials", data: trendData.map(d => d.asd?.total ? d.asd.completion : null),
+                  spanGaps: false, fill: false, tension: 0.35, borderDash: [5, 4], borderColor: cc.mil.border,
+                  pointBackgroundColor: cc.mil.point, borderWidth: 1.75 }] : [])
+              ]
             },
             options: { responsive: true, maintainAspectRatio: false,
               scales: { y: { min:0, max:100, ticks:{ color: cc.tickColor, callback: v=>v+"%" }, grid:{color:cc.grid} },
                         x: { ticks:{color:cc.tickColor}, grid:{color:cc.grid} } },
-              plugins: { legend: { display: false } } }
+              plugins: { legend: { display: hasAsdTrend, labels: { color: cc.legend, boxWidth: 12, padding: 16 } } } }
           });
         } else {
           document.getElementById("execTrendWrap").innerHTML = `<div class="empty-state" style="padding:20px 0;"><p class="empty-state-body">Save at least two golden snapshots to see the trend.</p></div>`;
