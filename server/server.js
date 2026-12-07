@@ -1942,11 +1942,17 @@ app.get("/api/snapshots/trend", requireAuth, autoRegister, (req, res) => {
       for (const [id, a] of Object.entries(assessments)) {
         (ASDE_CONTROL_ID.test(String(id).toUpperCase()) ? asd : aescsf).push(a || {});
       }
+      /* "Completion" = completed / ALL, where completed matches the client's
+         isCompletedStatus exactly: Fully, Yes, and Not Present (the GOOD answer
+         for an anti-pattern). This used to omit Not Present — and count it as a
+         gap — so a snapshot's completion never matched the live dashboard for
+         the same data. "Not Assessed" and N/A stay in the denominator. */
+      const COMPLETED = new Set(["Fully", "Yes", "Not Present"]);
       const stats = (entries) => {
         const total   = entries.length;
-        const fully   = entries.filter(a => a.status === "Fully" || a.status === "Yes").length;
+        const fully   = entries.filter(a => COMPLETED.has(a.status)).length;
         const largely = entries.filter(a => a.status === "Largely").length;
-        const gaps    = entries.filter(a => !["Fully","Yes","Largely","Not Assessed",""].includes(a.status)).length;
+        const gaps    = entries.filter(a => !COMPLETED.has(a.status) && !["Largely","Not Assessed",""].includes(a.status)).length;
         return { total, fully, largely, gaps, completion: total ? Math.round(fully / total * 100) : 0 };
       };
       return {

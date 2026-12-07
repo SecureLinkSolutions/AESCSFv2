@@ -325,6 +325,17 @@ Group and organisation roll-ups take the **worst** status among members who have
 
 `N/A` and unanswered are ignored (all-N/A rolls up as level `N/A`, coarse label `Not Assessed`). Group-level `level` is the fine-grained value used by ASD Essentials; `aggregate_status` is the coarse label the dashboards consume.
 
+### What "completion" means
+
+One definition everywhere it appears (Assessment, Dashboard personal and organisation views, Executive Summary, Groups, ASD Essentials, PDF report, snapshot trend): **practices (or ASD actions) that are fully implemented ÷ all of them**.
+
+- *Fully implemented* means `Fully`, `Yes`, or `Not Present` (the good answer for an anti-pattern).
+- *Not assessed* and *N/A* stay in the denominator, so an unanswered practice counts as not complete.
+- Group figures use the group's in-scope practices as the denominator.
+- "Share assessed" is a different measure — it is just 100% minus the Not Assessed count — and is not shown as "completion".
+
+The client computes it with a single `completionPct()` helper and the server trend endpoint uses the identical status set, so a snapshot's completion matches the live dashboard for the same data.
+
 ### How it works
 
 1. Every user who completes Microsoft sign-in is automatically registered in the database.

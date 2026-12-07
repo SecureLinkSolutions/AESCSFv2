@@ -328,7 +328,7 @@ window.autoTable = autoTable;
     function asdChapterStats(chapterId) {
       const actions = ASD_ACTIONS.filter(a => a.chapterId === chapterId && asdActionAllowed(a));
       const fully = actions.filter(a => isCompletedStatus(asdAssessmentOf(a).status)).length;
-      return { total: actions.length, fully, pct: actions.length ? Math.round(fully / actions.length * 100) : 0 };
+      return { total: actions.length, fully, pct: completionPct(fully, actions.length) };
     }
 
     function asdFilteredActions() {
@@ -546,7 +546,7 @@ window.autoTable = autoTable;
               </div>
               <div class="mini-progress">
                 <div class="counts">${done} / ${list.length} Fully</div>
-                <div class="progress-shell"><div class="progress-bar" style="width:${list.length ? Math.round(done / list.length * 100) : 0}%"></div></div>
+                <div class="progress-shell"><div class="progress-bar" style="width:${completionPct(done, list.length)}%"></div></div>
               </div>
             </div>
             <div class="objective-body">
@@ -570,7 +570,7 @@ window.autoTable = autoTable;
         const counts = section.querySelector(".mini-progress .counts");
         const bar = section.querySelector(".mini-progress .progress-bar");
         if (counts) counts.textContent = `${done} / ${cards.length} Fully`;
-        if (bar) bar.style.width = `${cards.length ? Math.round(done / cards.length * 100) : 0}%`;
+        if (bar) bar.style.width = `${completionPct(done, cards.length)}%`;
       });
     }
 
@@ -733,6 +733,18 @@ window.autoTable = autoTable;
     function isCompletedStatus(status) {
       return status === "Fully" || status === "Yes" || status === "Not Present";
     }
+
+    /* THE definition of "completion", used everywhere it is shown (Assessment,
+       Dashboard personal and org views, Executive Summary, Groups, ASD
+       Essentials, PDF report, trend): practices (or ASD actions) that are fully
+       implemented, divided by ALL of them.
+         - "Not assessed" counts as not complete (it is in the denominator).
+         - N/A stays in the denominator too.
+       It is deliberately NOT "share assessed" — that is simply the inverse of
+       the Not Assessed count. The Dashboard's organisation view used to show
+       share-assessed under the same "Completion" label, so the same data read
+       2% there and 1% on the Executive Summary. Compute it here, not inline. */
+    const completionPct = (fully, total) => total ? Math.round(fully / total * 100) : 0;
 
     function calculateMilStatus(practice, mc) {
       if (!mc || !mc.performed) {
@@ -1015,7 +1027,7 @@ window.autoTable = autoTable;
         else if (status === "Partial" || status === "Partially" || status === "Not" || status === "No" || status === "Present") notStarted++;
         else if (status === "Not Assessed") notAssessed++;
       }
-      const completion = practices.length ? Math.round((Fully / practices.length) * 100) : 0;
+      const completion = completionPct(Fully, practices.length);
       document.getElementById("statTotal").textContent = practices.length;
       document.getElementById("statFully").textContent = Fully;
       document.getElementById("statLargely").textContent = Largely;
@@ -1069,7 +1081,7 @@ window.autoTable = autoTable;
               </div>
               <div class="mini-progress">
                 <div class="counts">${groupFully} / ${group.practices.length} Fully</div>
-                <div class="progress-shell"><div class="progress-bar" style="width:${group.practices.length ? Math.round((groupFully / group.practices.length) * 100) : 0}%"></div></div>
+                <div class="progress-shell"><div class="progress-bar" style="width:${completionPct(groupFully, group.practices.length)}%"></div></div>
               </div>
             </div>
             <div class="objective-body">
@@ -1590,7 +1602,7 @@ window.autoTable = autoTable;
           const a = state.assessments[p.practiceId];
           if (a && isCompletedStatus(a.status)) fully++;
         }
-        return { total, fully, pct: Math.round(fully / total * 100) };
+        return { total, fully, pct: completionPct(fully, total) };
       }
 
       function goalCardHtml(g, idx) {
@@ -1704,7 +1716,7 @@ window.autoTable = autoTable;
       const overdue = rows.filter(row => row.assessment.targetDate && !isCompletedStatus(row.assessment.status) && (daysUntil(row.assessment.targetDate) ?? 0) < 0).length;
       const gaps = getGapRows().length;
       const evidenceCount = rows.filter(row => row.assessment.evidence.trim() || row.assessment.attachments.trim()).length;
-      const completion = total ? Math.round((fully / total) * 100) : 0;
+      const completion = completionPct(fully, total);
       const evidenceCoverage = total ? Math.round((evidenceCount / total) * 100) : 0;
       return { rows, total, fully, largely, partial, overdue, gaps, evidenceCoverage, completion };
     }
@@ -1858,7 +1870,7 @@ window.autoTable = autoTable;
                 const rows = Presentrics.rows.filter(r => r.practice.domain === domain && r.practice.securityProfile === sp);
                 if (!rows.length) return `<td><span style="color:var(--muted)">\u2014</span></td>`;
                 const fully = rows.filter(r => isCompletedStatus(r.assessment.status)).length;
-                const pct   = Math.round((fully / rows.length) * 100);
+                const pct   = completionPct(fully, rows.length);
                 const score = averageScoreForGroup(rows);
                 const color = pct >= 80 ? "#16a34a" : pct >= 50 ? "#ca8a04" : "#dc2626";
                 return `<td>
@@ -1905,7 +1917,7 @@ window.autoTable = autoTable;
       const gaps = rows.filter(r => r.orgStatus === "No" || r.orgStatus === "Partial").length;
       const notAssessed = rows.filter(r => r.orgStatus === "Not Assessed").length;
       const assessedCount = total - notAssessed;
-      const completion = total ? Math.round((assessedCount / total) * 100) : 0;
+      const completion = completionPct(fully, total);
 
       const GAP_ORDER = { "No": 0, "Partial": 1, "In Progress": 2 };
       const gapRows = rows
@@ -1931,7 +1943,7 @@ window.autoTable = autoTable;
           largely: dLargely,
           gaps: dGaps,
           notAssessed: dNotAssessed,
-          completion: dRows.length ? Math.round((dAssessed / dRows.length) * 100) : 0
+          completion: completionPct(dFully, dRows.length)
         };
       });
 
@@ -2113,7 +2125,7 @@ window.autoTable = autoTable;
           largely,
           partial,
           gaps,
-          completion: rows.length ? Math.round((fully / rows.length) * 100) : 0
+          completion: completionPct(fully, rows.length)
         };
       });
 
@@ -2269,7 +2281,7 @@ window.autoTable = autoTable;
       const count = list => {
         const c = { fully: 0, largely: 0, partial: 0, not: 0, notAssessed: 0, na: 0 };
         for (const r of list) c[asdStatusBucket(r.status)]++;
-        return { total: list.length, ...c, pct: list.length ? Math.round(c.fully / list.length * 100) : 0 };
+        return { total: list.length, ...c, pct: completionPct(c.fully, list.length) };
       };
       const chapters = ASD_CHAPTERS.map(chapter => ({
         id: chapter.id, label: asdChapterLabel(chapter),
@@ -2292,7 +2304,7 @@ window.autoTable = autoTable;
             if (st === "Fully") fully++;
             if (st !== "Not Assessed" && st !== "N/A") answered++;
           }
-          return { total: inScope.length, fully, answered, pct: Math.round(fully / inScope.length * 100) };
+          return { total: inScope.length, fully, answered, pct: completionPct(fully, inScope.length) };
         });
         return { id: gid, name: gm.name, cells };
       }).filter(g => g.cells.some(Boolean)).sort((a, b) => a.name.localeCompare(b.name));
@@ -2405,7 +2417,7 @@ window.autoTable = autoTable;
                 }
               }
             }
-            const pct = spTotal ? Math.round(spDone / spTotal * 100) : 0;
+            const pct = completionPct(spDone, spTotal);
             const daysLeft = orgGoal.targetDate ? daysUntil(orgGoal.targetDate) : null;
             const daysStr = daysLeft === null ? ""
               : daysLeft < 0 ? `${Math.abs(daysLeft)}d overdue`
@@ -2437,7 +2449,7 @@ window.autoTable = autoTable;
             else notAssessed++;
           }
         }
-        const completion = total ? Math.round(fully / total * 100) : 0;
+        const completion = completionPct(fully, total);
 
         const statsHtml = `<div class="exec-stat-row">
           <div class="exec-stat"><div class="label">Compliant</div><div class="value compliant">${fully}</div></div>
@@ -2804,7 +2816,7 @@ function buildPdfDomainRows(rows) {
     function asdCountStatuses(actions) {
       const c = { fully: 0, largely: 0, partial: 0, not: 0, notAssessed: 0, na: 0 };
       for (const a of actions) c[asdStatusBucket(asdAssessmentOf(a).status)]++;
-      return { total: actions.length, ...c, pct: actions.length ? Math.round(c.fully / actions.length * 100) : 0 };
+      return { total: actions.length, ...c, pct: completionPct(c.fully, actions.length) };
     }
 
     function buildAsdReportData() {
@@ -5139,7 +5151,7 @@ function buildPdfDomainRows(rows) {
               </thead>
               <tbody>
                 ${groups.map(g => {
-                  const pct = g.totalInScope ? Math.round(g.yesPractices / g.totalInScope * 100) : 0;
+                  const pct = completionPct(g.yesPractices, g.totalInScope);
                   const pctColor = pct >= 80 ? "#059669" : pct >= 50 ? "#b45309" : "#dc2626";
                   return `<tr>
                     <td>${escapeHtml(g.name)}</td>
@@ -5215,7 +5227,7 @@ function buildPdfDomainRows(rows) {
           </div>
           <div class="dashboard-group-grid" id="dashGroupCards">
             ${groups.map(g => {
-              const pct = g.totalInScope ? Math.round(g.yesPractices / g.totalInScope * 100) : 0;
+              const pct = completionPct(g.yesPractices, g.totalInScope);
               const pctColor = pct >= 80 ? "#059669" : pct >= 50 ? "#b45309" : "#dc2626";
               const domainDots = g.coveredDomains.map(d => {
                 const s = g.domains[d] || "Not Assessed";
@@ -5257,7 +5269,7 @@ function buildPdfDomainRows(rows) {
       overview.style.display  = "none";
       drilldown.style.display = "";
 
-      const pct      = g.totalInScope ? Math.round(g.yesPractices / g.totalInScope * 100) : 0;
+      const pct      = completionPct(g.yesPractices, g.totalInScope);
       const notYet   = g.totalInScope - g.yesPractices;
       const partial  = g.coveredDomains.filter(d => ["Partial","In Progress"].includes(g.domains[d])).length;
       const noCount  = g.coveredDomains.filter(d => g.domains[d] === "No").length;
@@ -5270,7 +5282,7 @@ function buildPdfDomainRows(rows) {
         const scope  = PRACTICES.filter(p => p.domain === d && (
           g.groupDomains.includes(p.domain) || g.groupObjectives.includes(p.objectiveId)
         )).length;
-        const dpct   = scope ? Math.round(yes / scope * 100) : 0;
+        const dpct   = completionPct(yes, scope);
         const badgeCls = { "Yes": "yes", "Partial": "partial", "In Progress": "partial", "No": "no" }[s] || "na";
         return `<tr>
           <td style="font-weight:600;">${escapeHtml(d)}</td>

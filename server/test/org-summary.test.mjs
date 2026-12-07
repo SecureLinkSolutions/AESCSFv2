@@ -180,7 +180,18 @@ try {
   const goalsAfter = (await call(U.alice, "GET", "/api/admin/org-goals")).json;
   check("goal was not altered by the denied edit", goalsAfter?.length === 1 && goalsAfter[0].goalName === "Reach SP-2 by 2029");
 
-  /* ---------- 4. tenant isolation ---------- */
+  /* ---------- 4. completion: one definition, including anti-patterns ---------- */
+  const snap = await call(U.alice, "POST", "/api/snapshots/golden", { label: "completion-def", data: { assessments: {
+    "A-1": mk("Fully"), "A-2": mk("Yes"), "A-3": mk("Not Present"),   // all three are "complete"
+    "A-4": mk("Present"),                                              // the bad anti-pattern answer: a gap
+    "A-5": mk("Not Assessed"),                                         // in the denominator, not complete, not a gap
+  } } });
+  const trend = (await call(U.alice, "GET", "/api/snapshots/trend")).json?.at(-1);
+  check("trend completion counts Not Present as complete: 3 of 5 = 60% (was 2 of 5 = 40%)",
+    snap.status === 201 && trend?.total === 5 && trend?.fully === 3 && trend?.completion === 60, JSON.stringify(trend));
+  check("trend counts Present (not Not Present) as the gap", trend?.gaps === 1, `gaps=${trend?.gaps}`);
+
+  /* ---------- 5. tenant isolation ---------- */
   const sumZ = await call(U.zed, "GET", "/api/summary/org");
   check("tenant B admin sees none of tenant A's roll-up",
     sumZ.status === 200 && Object.keys(sumZ.json).filter(k => k !== "_groups_meta").length === 0 && Object.keys(sumZ.json._groups_meta).length === 0,
